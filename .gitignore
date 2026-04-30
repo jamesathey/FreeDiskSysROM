@@ -2,3 +2,7 @@
 *.bin
 *.lst
 .direnv
+__pycache__/
+*.pyc
+/result
+/result-*

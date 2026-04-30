@@ -83,6 +83,25 @@ class NestopiaIntegrationTests(unittest.TestCase):
         self.assertIn('if [[ -n "$smoke_frames" ]]; then', flake)
         self.assertIn('NESTOPIA_QUIT_AFTER_FRAMES="$smoke_frames"', flake)
 
+    def test_nestopia_frontend_seeds_default_pad_bindings(self):
+        input_manager = (
+            ROOT / "third_party" / "nestopia" / "source" / "fltkui" / "inputmanager.cpp"
+        ).read_text()
+
+        self.assertIn("const int nespad_defaults[NDEFS_NESPAD]", input_manager)
+        self.assertIn('set_default_input("nespad1", defs_nespad[i], std::to_string(nespad_defaults[i]))', input_manager)
+        self.assertIn('set_default_input("nespad1j", defs_nespad[i], nespad_joystick_defaults[i])', input_manager)
+
+    def test_nestopia_glarea_claims_focus_for_keyboard_input(self):
+        fltkui = (
+            ROOT / "third_party" / "nestopia" / "source" / "fltkui" / "fltkui.cpp"
+        ).read_text()
+
+        self.assertIn("case FL_FOCUS:", fltkui)
+        self.assertIn("case FL_UNFOCUS:", fltkui)
+        self.assertIn("glarea->take_focus();", fltkui)
+        self.assertIn("case FL_KEYDOWN: case FL_KEYUP:", fltkui)
+
 
 if __name__ == "__main__":
     unittest.main()
