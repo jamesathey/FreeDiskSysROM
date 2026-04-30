@@ -28,6 +28,7 @@ class NestopiaIntegrationTests(unittest.TestCase):
         self.assertRegex(flake, r"\bnestopia\s*=")
         self.assertRegex(flake, r"\bnestopiaWithFreeDiskSysRom\s*=")
         self.assertRegex(flake, r"\bdebugNestopiaFdsRom\s*=")
+        self.assertIn("self.submodules = true;", flake)
         self.assertIn("third_party/nestopia", flake)
         self.assertIn("patches/nestopia-auto-exit.patch", flake)
 
@@ -36,6 +37,7 @@ class NestopiaIntegrationTests(unittest.TestCase):
 
         self.assertRegex(flake, r"\bnesertGolfingFds\s*=")
         self.assertRegex(flake, r"\bsmokeTestNesertGolfingFds\s*=")
+        self.assertIn("self.submodules = true;", flake)
         self.assertIn("third_party/nesertgolfing", flake)
 
     def test_third_party_notice_covers_nesert_golfing_fds(self):
