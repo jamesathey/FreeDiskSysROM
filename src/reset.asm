@@ -39,9 +39,11 @@ RESET:
     STA ZP_PPUMASK
     STA PPUMASK
 
-    ; disable disk I/O and IRQs
+    ; clear disk I/O and IRQs, then enable disk/sound I/O for BIOS services
     STY IRQCTRL
     STY MASTERIO
+    LDA #$83
+    STA MASTERIO
 
     ; the PPU takes a while to warm up. Wait for at least 2 VBlanks before
     ; trying to set the scroll registers
