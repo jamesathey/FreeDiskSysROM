@@ -170,6 +170,46 @@ as `Cpu: Jammed at PC=$xxxx opcode=$yy`. That gives you the first address to
 map back either to the assembled BIOS listing (`src/freedisksys.lst`) or to the
 loaded game's own code.
 
+## NESert Golfing FDS Smoke Test
+
+This repository also vendors Brad Smith's `NESert Golfing` FDS branch as the
+`third_party/nesertgolfing` git submodule. Upstream publishes that source under
+CC BY 4.0, so this repository keeps attribution in `THIRD_PARTY_NOTICES.md`
+instead of relicensing the upstream work.
+
+Build the FDS image with the packaged CC65 toolchain:
+
+```sh
+nix build .#nesertGolfingFds
+```
+
+For worktree-local iteration, use:
+
+```sh
+nix build path:$PWD#nesertGolfingFds
+```
+
+Run the bundled FDS image under the wrapped Nestopia build for a short smoke
+test. The command exits non-zero if Nestopia logs `Cpu: Jammed` while booting
+the game:
+
+```sh
+nix run .#smokeTestNesertGolfingFds
+```
+
+For local iteration, the equivalent command is:
+
+```sh
+nix run path:$PWD#smokeTestNesertGolfingFds
+```
+
+By default the smoke test keeps Nestopia attached for 8 seconds. Override that
+window with `NESTOPIA_SMOKE_SECONDS`, for example:
+
+```sh
+NESTOPIA_SMOKE_SECONDS=12 nix run .#smokeTestNesertGolfingFds
+```
+
 # Contributing
 
 Rules:

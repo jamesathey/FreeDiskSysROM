@@ -218,6 +218,18 @@ class CpuRoutineTests(unittest.TestCase):
         self.assertEqual(memory[0x0009], 0x00)
         self.assertEqual(memory[0x000E], 0x03)
 
+    def test_reset_initializes_nmi_action_before_loading_boot_files(self):
+        def setup(_, memory):
+            memory[0x2002] = 0x80
+
+        _, memory = run_program(
+            self.rom,
+            self.labels["RESET"],
+            self.labels["LoadFiles"],
+            setup,
+        )
+        self.assertEqual(memory[0x0100], 0xC0)
+
     def test_get_hardcoded_pointers_fetches_one_pointer(self):
         def setup(mpu, memory):
             memory[0x4032] = 0x00

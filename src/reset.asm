@@ -69,6 +69,9 @@ RESET:
     LDA #$FF
     STA ZP_EXTCONN
 
+    LDA #$C0
+    STA NMI_ACTION
+
     ; ready, now we can turn on NMIs
     LDA #$80
     STA ZP_PPUCTRL

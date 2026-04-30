@@ -85,6 +85,49 @@
           '';
         };
 
+      nesertGolfingSrc = builtins.path {
+        path = ./third_party/nesertgolfing;
+        name = "nesertgolfing-src";
+      };
+
+      nesertGolfingFdsFor =
+        pkgs:
+        pkgs.stdenvNoCC.mkDerivation {
+          pname = "nesert-golfing-fds";
+          version = "fds-unstable";
+          src = nesertGolfingSrc;
+
+          nativeBuildInputs = [ pkgs.cc65 ];
+
+          buildPhase = ''
+            runHook preBuild
+            rm -f temp/*.s temp/*.o temp/dgolf.fds temp/dgolf.dbg temp/dgolf.map
+            cc65 -o temp/dgolf.c.s -O -T -g dgolf.c
+            ca65 -o temp/dgolf.c.o -g temp/dgolf.c.s
+            ca65 -o temp/dgolf.o -g dgolf.s
+            ca65 -o temp/blend.o -g blend.s
+            ld65 -o temp/dgolf.fds -m temp/dgolf.map --dbgfile temp/dgolf.dbg -C dgolf.cfg \
+              temp/blend.o temp/dgolf.o temp/dgolf.c.o temp/runtime.lib
+            runHook postBuild
+          '';
+
+          installPhase = ''
+            runHook preInstall
+            install -Dm644 temp/dgolf.fds "$out/share/nesertgolfing/dgolf.fds"
+            install -Dm644 temp/dgolf.dbg "$out/share/nesertgolfing/dgolf.dbg"
+            install -Dm644 temp/dgolf.map "$out/share/nesertgolfing/dgolf.map"
+            install -Dm644 readme.md "$out/share/doc/nesertgolfing/readme.md"
+            runHook postInstall
+          '';
+
+          meta = {
+            description = "NESert Golfing FDS homebrew test ROM";
+            homepage = "https://github.com/bbbradsmith/NESertGolfing/tree/fds";
+            license = pkgs.lib.licenses."cc-by-40";
+            platforms = pkgs.lib.platforms.unix;
+          };
+        };
+
       nestopiaSrc = builtins.path {
         path = ./third_party/nestopia;
         name = "nestopia-src";
@@ -247,6 +290,65 @@
             exec ${nestopiaWithFreeDiskSysRom}/bin/nestopia "$rom_path"
           '';
         };
+
+      smokeTestNesertGolfingFdsFor =
+        pkgs:
+        let
+          nestopiaWithFreeDiskSysRom = nestopiaWithFreeDiskSysRomFor pkgs;
+          nesertGolfingFds = nesertGolfingFdsFor pkgs;
+        in
+        pkgs.writeShellApplication {
+          name = "smokeTestNesertGolfingFds";
+          runtimeInputs = [
+            pkgs.coreutils
+            pkgs.gnugrep
+            nestopiaWithFreeDiskSysRom
+            nesertGolfingFds
+          ];
+          text = ''
+            if [[ $# -ne 0 ]]; then
+              echo "Usage: smokeTestNesertGolfingFds" >&2
+              exit 1
+            fi
+
+            smoke_seconds="''${NESTOPIA_SMOKE_SECONDS:-8}"
+            rom_path="${nesertGolfingFds}/share/nesertgolfing/dgolf.fds"
+            bios_path="${nestopiaWithFreeDiskSysRom}/share/nestopia/bios/disksys.rom"
+            log_file="$(mktemp)"
+
+            trap 'rm -f "$log_file"' EXIT
+
+            echo "ROM: $rom_path"
+            echo "BIOS: $bios_path"
+            echo "Timeout: $smoke_seconds s"
+
+            set +e
+            timeout --foreground "$smoke_seconds"s \
+              ${nestopiaWithFreeDiskSysRom}/bin/nestopia "$rom_path" >"$log_file" 2>&1
+            run_rc=$?
+            set -e
+
+            cat "$log_file"
+
+            if grep -q 'Cpu: Jammed' "$log_file"; then
+              echo "NESert Golfing FDS triggered a CPU jam under FreeDiskSysROM." >&2
+              exit 1
+            fi
+
+            if [[ "$run_rc" -eq 124 ]]; then
+              echo "No CPU jam observed within $smoke_seconds s."
+              exit 0
+            fi
+
+            if [[ "$run_rc" -eq 0 ]]; then
+              echo "Nestopia exited without a CPU jam."
+              exit 0
+            fi
+
+            echo "Nestopia exited unexpectedly with status $run_rc" >&2
+            exit "$run_rc"
+          '';
+        };
     in
     {
       packages = forAllSystems (
@@ -254,9 +356,11 @@
         let
           asm6f = asm6fFor pkgs;
           freeDiskSysRom = freeDiskSysRomFor pkgs;
+          nesertGolfingFds = nesertGolfingFdsFor pkgs;
           nestopia = nestopiaFor pkgs;
           nestopiaWithFreeDiskSysRom = nestopiaWithFreeDiskSysRomFor pkgs;
           debugNestopiaFdsRom = debugNestopiaFdsRomFor pkgs;
+          smokeTestNesertGolfingFds = smokeTestNesertGolfingFdsFor pkgs;
           verifyNestopiaFdsBios = verifyNestopiaFdsBiosFor pkgs;
         in
         {
@@ -264,8 +368,10 @@
           inherit
             debugNestopiaFdsRom
             freeDiskSysRom
+            nesertGolfingFds
             nestopia
             nestopiaWithFreeDiskSysRom
+            smokeTestNesertGolfingFds
             verifyNestopiaFdsBios
             ;
 
@@ -277,6 +383,7 @@
         pkgs:
         let
           asm6f = asm6fFor pkgs;
+          nesertGolfingFds = nesertGolfingFdsFor pkgs;
           python = pythonFor pkgs;
           verifyNestopiaFdsBios = verifyNestopiaFdsBiosFor pkgs;
         in
@@ -304,6 +411,8 @@
             '';
           };
 
+          inherit nesertGolfingFds;
+
           verifyNestopiaFdsBios =
             pkgs.runCommand "verify-nestopia-fds-bios"
               {
@@ -326,6 +435,7 @@
           default = pkgs.mkShell {
             packages = [
               asm6f
+              pkgs.cc65
               pkgs.autoconf
               pkgs.autoconf-archive
               pkgs.automake
@@ -342,8 +452,10 @@
             shellHook = ''
               echo "FreeDiskSysROM dev shell"
               echo "Build ROM: (cd src && asm6f freedisksys.asm)"
+              echo "Build NESert Golfing FDS: nix build path:$PWD#nesertGolfingFds"
               echo "Build Nestopia: nix build path:$PWD#nestopiaWithFreeDiskSysRom"
               echo "Run debug ROM flow: nix run path:$PWD#debugNestopiaFdsRom -- /absolute/path/to/game.fds"
+              echo "Run NESert Golfing FDS smoke test: nix run path:$PWD#smokeTestNesertGolfingFds"
               echo "Verify Nestopia BIOS wiring: nix run path:$PWD#verifyNestopiaFdsBios"
               echo "API report: ./apireport.py"
             '';

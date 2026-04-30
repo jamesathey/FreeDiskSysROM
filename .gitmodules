@@ -1,3 +1,7 @@
 [submodule "third_party/nestopia"]
 	path = third_party/nestopia
 	url = https://github.com/0ldsk00l/nestopia
+[submodule "third_party/nesertgolfing"]
+	path = third_party/nesertgolfing
+	url = https://github.com/bbbradsmith/NESertGolfing
+	branch = fds

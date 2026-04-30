@@ -14,6 +14,14 @@ class NestopiaIntegrationTests(unittest.TestCase):
         self.assertIn("path = third_party/nestopia", gitmodules)
         self.assertIn("url = https://github.com/0ldsk00l/nestopia", gitmodules)
 
+    def test_gitmodules_declares_nesert_golfing_fds_submodule(self):
+        gitmodules = (ROOT / ".gitmodules").read_text()
+
+        self.assertIn('[submodule "third_party/nesertgolfing"]', gitmodules)
+        self.assertIn("path = third_party/nesertgolfing", gitmodules)
+        self.assertIn("url = https://github.com/bbbradsmith/NESertGolfing", gitmodules)
+        self.assertIn("branch = fds", gitmodules)
+
     def test_flake_exposes_nestopia_builds(self):
         flake = (ROOT / "flake.nix").read_text()
 
@@ -22,6 +30,21 @@ class NestopiaIntegrationTests(unittest.TestCase):
         self.assertRegex(flake, r"\bdebugNestopiaFdsRom\s*=")
         self.assertIn("third_party/nestopia", flake)
 
+    def test_flake_exposes_nesert_golfing_fds_builds(self):
+        flake = (ROOT / "flake.nix").read_text()
+
+        self.assertRegex(flake, r"\bnesertGolfingFds\s*=")
+        self.assertRegex(flake, r"\bsmokeTestNesertGolfingFds\s*=")
+        self.assertIn("third_party/nesertgolfing", flake)
+
+    def test_third_party_notice_covers_nesert_golfing_fds(self):
+        notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text()
+
+        self.assertIn("NESert Golfing FDS", notices)
+        self.assertIn("Brad Smith", notices)
+        self.assertIn("CC BY 4.0", notices)
+        self.assertIn("third_party/nesertgolfing", notices)
+
     def test_readme_documents_submodule_build_and_verification(self):
         readme = (ROOT / "README.md").read_text()
 
@@ -29,6 +52,13 @@ class NestopiaIntegrationTests(unittest.TestCase):
         self.assertIn("nix build .#nestopiaWithFreeDiskSysRom", readme)
         self.assertIn("nix run .#verifyNestopiaFdsBios", readme)
         self.assertIn("nix run .#debugNestopiaFdsRom -- /absolute/path/to/game.fds", readme)
+
+    def test_readme_documents_nesert_golfing_fds_smoke_flow(self):
+        readme = (ROOT / "README.md").read_text()
+
+        self.assertIn("nix build .#nesertGolfingFds", readme)
+        self.assertIn("nix run .#smokeTestNesertGolfingFds", readme)
+        self.assertIn("third_party/nesertgolfing", readme)
 
 
 if __name__ == "__main__":
