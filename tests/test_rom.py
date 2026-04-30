@@ -255,6 +255,67 @@ class CpuRoutineTests(unittest.TestCase):
         )
         self.assertEqual(memory[0x4023], 0x83)
 
+    def test_reset_initializes_external_connector_output_before_loading_boot_files(self):
+        def setup(_, memory):
+            memory[0x2002] = 0x80
+
+        _, memory = run_program(
+            self.rom,
+            self.labels["RESET"],
+            self.labels["LoadFiles"],
+            setup,
+        )
+        self.assertEqual(memory[0x00F9], 0xFF)
+        self.assertEqual(memory[0x4026], 0xFF)
+
+    def test_reset_waits_for_inserted_disk_before_loading_boot_files(self):
+        def setup(_, memory):
+            memory[0x2002] = 0x80
+            memory[0x4032] = 0x01
+
+        with self.assertRaises(AssertionError):
+            run_program(
+                self.rom,
+                self.labels["RESET"],
+                self.labels["LoadFiles"],
+                setup,
+                max_steps=1000,
+            )
+
+    def test_start_motor_keeps_drive_on_and_unreset(self):
+        def setup(_, memory):
+            memory[0x00FA] = 0x2E
+
+        _, memory = run_subroutine(self.rom, self.labels["StartMotor"], setup)
+        self.assertEqual(memory[0x00FA], 0x2D)
+        self.assertEqual(memory[0x4025], 0x2D)
+
+    def test_start_xfer_enables_transfer_and_keeps_drive_on(self):
+        def setup(_, memory):
+            memory[0x00FA] = 0x2F
+
+        _, memory = run_subroutine(self.rom, self.labels["StartXfer"], setup)
+        self.assertEqual(memory[0x00FA], 0xAD)
+        self.assertEqual(memory[0x4025], 0xAD)
+
+    def test_xfer_byte_read_accepts_low_transfer_status_bit(self):
+        def setup(_, memory):
+            memory[0x00FA] = 0x04
+            memory[0x4030] = 0x02
+            memory[0x4031] = 0xA5
+
+        mpu, _ = run_subroutine(self.rom, self.labels["XferByte"], setup)
+        self.assertEqual(mpu.a, 0xA5)
+
+    def test_xfer_byte_write_accepts_low_transfer_status_bit(self):
+        def setup(mpu, memory):
+            memory[0x00FA] = 0x00
+            memory[0x4030] = 0x02
+            mpu.a = 0x5A
+
+        _, memory = run_subroutine(self.rom, self.labels["XferByte"], setup)
+        self.assertEqual(memory[0x4024], 0x5A)
+
     def test_get_hardcoded_pointers_fetches_one_pointer(self):
         def setup(mpu, memory):
             memory[0x4032] = 0x00
@@ -295,6 +356,27 @@ class CpuRoutineTests(unittest.TestCase):
         mpu, memory = run_program(self.rom, 0x8000, 0x8007, setup)
         self.assertEqual(mpu.a, 0x00)
         self.assertEqual(memory[0x0000:0x0004], [0x34, 0x12, 0x78, 0x56])
+
+    def test_fetch_two_direct_pointers_fetches_both_and_skips_inline_data(self):
+        def setup(_, memory):
+            memory[0x8000:0x8008] = [
+                0x20, 0x00, 0x90,  # JSR $9000
+                0x34, 0x12,
+                0x78, 0x56,
+                0xEA,              # sentinel
+            ]
+            memory[0x9000:0x9004] = [
+                0x20,
+                self.labels["FetchTwoDirectPointers"] & 0xFF,
+                self.labels["FetchTwoDirectPointers"] >> 8,
+                0x60,
+            ]
+
+        _, memory = run_program(self.rom, 0x8000, 0x8007, setup)
+        self.assertEqual(memory[0x000A], 0x34)
+        self.assertEqual(memory[0x000B], 0x12)
+        self.assertEqual(memory[0x0002], 0x78)
+        self.assertEqual(memory[0x0003], 0x56)
 
     def test_get_hardcoded_pointers_write_protect_returns_to_outer_caller(self):
         def setup(mpu, memory):

@@ -70,6 +70,7 @@ RESET:
 
     LDA #$FF
     STA ZP_EXTCONN
+    STA EXTCONNWR
 
     LDA #$C0
     STA NMI_ACTION
@@ -92,6 +93,11 @@ RESET:
     BEQ @gameReset
 
 @coldBoot:
+@waitForDisk:
+    LDA DRIVESTATUS
+    AND #DISK_NOT_SET
+    BNE @waitForDisk
+
     JSR LoadFiles
     DW BootDiskID
     DW BootFileList

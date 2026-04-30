@@ -524,7 +524,7 @@ StopMotorImpl:
 StartMotorImpl:
 	LDA ZP_FDSCTRL
 	AND #%10111101
-	ORA #%00100100
+	ORA #%00100101
 	STA ZP_FDSCTRL
 	STA FDSCTRL
 	RTS
@@ -562,11 +562,8 @@ WriteBlockTypeImpl:
 
 StartXferImpl:
 	LDA ZP_FDSCTRL
-	ORA #%00100001
-	AND #%01111111
-	STA ZP_FDSCTRL
-	STA FDSCTRL
-	AND #%11111110
+	ORA #%10100001
+	AND #%10111101
 	STA ZP_FDSCTRL
 	STA FDSCTRL
 	RTS
@@ -629,13 +626,15 @@ XferByteImpl:
 	PLA
 @readWait:
 	LDA DISKSTATUS
-	BPL @readWait
+	AND #%10000010
+	BEQ @readWait
 	LDA READDATA
 	RTS
 @write:
 @writeWait:
 	LDA DISKSTATUS
-	BPL @writeWait
+	AND #%10000010
+	BEQ @writeWait
 	PLA
 	STA WRITEDATA
 	RTS
@@ -917,15 +916,30 @@ MaybeFlipCol:
 	RTS
 
 FetchTwoDirectPointers:
-	JSR FetchDirectPtr
-	LDA $00
+	TSX
+	LDA $103,X
+	STA $05
+	LDY $104,X
+	STY $06
+	CLC
+	ADC #4
+	BCC @storeReturn
+	INY
+@storeReturn:
+	STA $103,X
+	TYA
+	STA $104,X
+	LDY #1
+	LDA ($05),Y
 	STA $0A
-	LDA $01
+	INY
+	LDA ($05),Y
 	STA $0B
-	JSR FetchDirectPtr
-	LDA $00
+	INY
+	LDA ($05),Y
 	STA $02
-	LDA $01
+	INY
+	LDA ($05),Y
 	STA $03
 	RTS
 
