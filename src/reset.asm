@@ -77,6 +77,12 @@ RESET:
     LDA #$83
     STA MASTERIO
 
+    ; Match the documented BIOS audio reset state before the game starts
+    LDA #$80
+    STA FDS_VOLENV
+    LDA #$E8
+    STA FDS_ENVSPEED
+
     ; the PPU takes a while to warm up. Wait for at least 2 VBlanks before
     ; trying to set the scroll registers
     LDX #2
@@ -146,6 +152,7 @@ RESET:
 @gameReset:
     ; Leave NMI disabled until the game reset handler finishes its own early
     ; PPU and RAM initialization.
+    CLI
     JMP (DISK_RESET_VEC)
 
 BootDiskID:

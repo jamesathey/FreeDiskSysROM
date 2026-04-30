@@ -296,6 +296,19 @@ class CpuRoutineTests(unittest.TestCase):
         self.assertEqual(memory[0x00F9], 0xFF)
         self.assertEqual(memory[0x4026], 0xFF)
 
+    def test_reset_initializes_fds_audio_envelope_registers_before_loading_boot_files(self):
+        def setup(_, memory):
+            memory[0x2002] = 0x80
+
+        _, memory = run_program(
+            self.rom,
+            self.labels["RESET"],
+            self.labels["LoadFiles"],
+            setup,
+        )
+        self.assertEqual(memory[0x4080], 0x80)
+        self.assertEqual(memory[0x408A], 0xE8)
+
     def test_reset_clears_program_zero_page_and_stack_before_loading_boot_files(self):
         def setup(_, memory):
             memory[0x0000:0x0800] = [0xA5] * 0x0800
@@ -358,6 +371,22 @@ class CpuRoutineTests(unittest.TestCase):
         )
         self.assertEqual(memory[0x00FF], 0x00)
         self.assertEqual(memory[0x2000], 0x00)
+
+    def test_game_reset_clears_interrupt_disable_flag_before_game_handler_runs(self):
+        def setup(_, memory):
+            memory[0x2002] = 0x80
+            memory[0x0102] = 0x35
+            memory[0x0103] = 0xAC
+            memory[0xDFFC] = 0x00
+            memory[0xDFFD] = 0x90
+
+        mpu, _ = run_program(
+            self.rom,
+            self.labels["RESET"],
+            0x9000,
+            setup,
+        )
+        self.assertEqual(mpu.p & 0x04, 0x00)
 
     def test_start_motor_keeps_drive_on_and_unreset(self):
         def setup(_, memory):
