@@ -21,11 +21,11 @@ API_ENTRYPOINT $e8d2
 PrepareVRAMString:
     STA $02
     STX $03
-    STY $05
+    STY $04
     JSR FetchDirectPtr
     LDY #0
     LDA #1
-    BEQ PrepareVRAMStringsGeneric
+    BNE PrepareVRAMStringsGeneric
 
 ; Copy a 2D string into the VRAM buffer. The first byte of the data determines
 ; the width and height of the following string (in tiles):
@@ -39,19 +39,25 @@ PrepareVRAMStrings:
     STX $03
     JSR FetchDirectPtr
     LDY #0
-    LDA #$0F ; width
-    AND ($00),Y
-    STA $05
     LDA ($00),Y ; get the first byte of the data, which indicates the width and height
+    TAX
+    AND #$0F ; width
+    BNE @storeWidth
+    LDA #$10
+@storeWidth:
+    STA $04
+    TXA
     INY ; Y is the read index
     LSR ; Shift the upper nibble 4 bits into the lower nibble
     LSR
     LSR
     LSR
-    ; for (row = $04; row > 0; row--)
-    ; $04 holds # of rows to go
+    BNE PrepareVRAMStringsGeneric
+    LDA #$10
+    ; for (row = $05; row > 0; row--)
+    ; $05 holds # of rows to go
 PrepareVRAMStringsGeneric:
-    STA $04  ; store the height
+    STA $05  ; store the height
     LDX $301 ; X is the write index
 @buffer:
     ; write destination address (BIG ENDIAN)
@@ -61,13 +67,12 @@ PrepareVRAMStringsGeneric:
     LDA $03
     STA $302,X
     JSR IncrementWriteIndex
-    CLC
     ADC #32; the next string should write to the next row
     STA $03
     BCC @writeLength
     INC $02
 @writeLength:
-    LDA $05
+    LDA $04
     STA $302,X
     JSR IncrementWriteIndex
     STA $06
@@ -78,26 +83,9 @@ PrepareVRAMStringsGeneric:
     JSR IncrementWriteIndex
     DEC $06
     BNE @writeString ; reached the end of this string?
-    DEC $04
+    DEC $05
     BNE @buffer ; reached the end of the strings?
     LDA #$FF ; no error
     STA $302,X ; write end opcode to write buffer
     STX $301 ; update write buffer end index
 	RTS
-
-; Increment the write position in X and check if that would overflow the buffer
-IncrementWriteIndex:
-    INX
-    CPX $300
-    BCC @done
-    ; uh oh, out of space! Pop the return address pointing to
-    ; PrepareVRAMStrings off the stack so that we return to PrepareVRAMStrings'
-    ; caller instead.
-    PLA
-    PLA
-    LDX $301   ; since it overflowed, put the "end" opcode back where we started
-    LDA #$FF
-    STA $302,X ; write end opcode to write buffer
-    LDA #1     ; 1 is the error return code
-@done:
-    RTS

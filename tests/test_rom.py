@@ -369,8 +369,8 @@ class CpuRoutineTests(unittest.TestCase):
             0x9000,
             setup,
         )
-        self.assertEqual(memory[0x00FF], 0x00)
-        self.assertEqual(memory[0x2000], 0x00)
+        self.assertEqual(memory[0x00FF], 0x10)
+        self.assertEqual(memory[0x2000], 0x10)
 
     def test_game_reset_clears_interrupt_disable_flag_before_game_handler_runs(self):
         def setup(_, memory):
@@ -514,6 +514,109 @@ class CpuRoutineTests(unittest.TestCase):
         ppudata_writes = [value for address, value in memory.writes if address == 0x2007]
         self.assertEqual(ppudata_writes, [0x44])
         self.assertEqual(mpu.sp, 0xFF)
+
+    def test_vram_struct_write_fill_mode_writes_repeated_byte(self):
+        memory = TracingMemory([0x2007])
+        program = [
+            0x20,
+            self.labels["VRAMStructWrite"] & 0xFF,
+            self.labels["VRAMStructWrite"] >> 8,
+            0x00,
+            0x04,
+            0x4C,
+            0x00,
+            0x91,
+        ]
+
+        def setup(_, memory):
+            memory[0x9000:0x9000 + len(program)] = program
+            # fill mode: bit6=1, length=3, data byte=$AA; followed by copy length=2
+            memory[0x0400:0x040A] = [
+                0x20, 0x00, 0x43, 0xAA,   # $2000, fill, 3, fill_byte=$AA
+                0x20, 0x10, 0x02, 0x11, 0x22,  # $2010, copy, 2, $11,$22
+                0xFF,                      # terminator
+            ]
+
+        run_program_with_memory(self.rom, 0x9000, 0x9100, memory, setup)
+        ppudata_writes = [value for address, value in memory.writes if address == 0x2007]
+        self.assertEqual(ppudata_writes, [0xAA, 0xAA, 0xAA, 0x11, 0x22])
+
+    def test_vram_struct_write_fill_mode_zero_length_means_64(self):
+        memory = TracingMemory([0x2007])
+        program = [
+            0x20,
+            self.labels["VRAMStructWrite"] & 0xFF,
+            self.labels["VRAMStructWrite"] >> 8,
+            0x00,
+            0x04,
+            0x4C,
+            0x00,
+            0x91,
+        ]
+
+        def setup(_, memory):
+            memory[0x9000:0x9000 + len(program)] = program
+            # fill mode: bit6=1, length=0 (meaning 64), data byte=$BB; then terminator
+            memory[0x0400:0x0404] = [0x20, 0x00, 0x40, 0xBB]
+            memory[0x0404] = 0xFF
+
+        run_program_with_memory(self.rom, 0x9000, 0x9100, memory, setup)
+        ppudata_writes = [value for address, value in memory.writes if address == 0x2007]
+        self.assertEqual(ppudata_writes, [0xBB] * 64)
+
+    def test_prepare_vram_strings_zero_width_nibble_expands_to_16_tiles(self):
+        program = [
+            0xA9, 0x20,        # high VRAM address
+            0xA2, 0x40,        # low VRAM address
+            0x20,
+            self.labels["PrepareVRAMStrings"] & 0xFF,
+            self.labels["PrepareVRAMStrings"] >> 8,
+            0x00,
+            0x04,
+            0x4C, 0x00, 0x91,
+        ]
+        row = list(range(0x10, 0x20))
+
+        def setup(_, memory):
+            memory[0x0300] = 0x7D
+            memory[0x0301] = 0x00
+            memory[0x0302] = 0xFF
+            memory[0x0400:0x0411] = [0x10] + row
+            memory[0x9000:0x9000 + len(program)] = program
+
+        mpu, memory = run_program(self.rom, 0x9000, 0x9100, setup)
+        self.assertEqual(mpu.a, 0xFF)
+        self.assertEqual(memory[0x0301], 0x13)
+        self.assertEqual(memory[0x0302:0x0305], [0x20, 0x40, 0x10])
+        self.assertEqual(memory[0x0305:0x0315], row)
+        self.assertEqual(memory[0x0315], 0xFF)
+
+    def test_prepare_vram_strings_zero_height_nibble_expands_to_16_rows(self):
+        program = [
+            0xA9, 0x20,        # high VRAM address
+            0xA2, 0x40,        # low VRAM address
+            0x20,
+            self.labels["PrepareVRAMStrings"] & 0xFF,
+            self.labels["PrepareVRAMStrings"] >> 8,
+            0x00,
+            0x04,
+            0x4C, 0x00, 0x91,
+        ]
+        column = list(range(0x10, 0x20))
+
+        def setup(_, memory):
+            memory[0x0300] = 0x7D
+            memory[0x0301] = 0x00
+            memory[0x0302] = 0xFF
+            memory[0x0400:0x0411] = [0x01] + column
+            memory[0x9000:0x9000 + len(program)] = program
+
+        mpu, memory = run_program(self.rom, 0x9000, 0x9100, setup)
+        self.assertEqual(mpu.a, 0xFF)
+        self.assertEqual(memory[0x0301], 0x40)
+        self.assertEqual(memory[0x0302:0x0306], [0x20, 0x40, 0x01, 0x10])
+        self.assertEqual(memory[0x0306:0x030A], [0x20, 0x60, 0x01, 0x11])
+        self.assertEqual(memory[0x0342], 0xFF)
 
     def test_load_tileset_mode2_write_preserves_transfer_direction(self):
         memory = TracingMemory([0x2007])

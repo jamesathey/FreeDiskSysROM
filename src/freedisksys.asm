@@ -487,6 +487,21 @@ PreventPalettePpuAddr:
 @done:
 	RTS
 
+; Increment the write position in X and check if that would overflow the VRAM
+; write buffer. Used by PrepareVRAMString(s).
+IncrementWriteIndex:
+	INX
+	CPX $300
+	BCC @doneIncrementWriteIndex
+	PLA
+	PLA
+	LDX $301
+	LDA #$FF
+	STA $302,X
+	LDA #1
+@doneIncrementWriteIndex:
+	RTS
+
 INCLUDE reset.asm
 INCLUDE diskio_private.asm
 

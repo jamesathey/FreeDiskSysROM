@@ -150,6 +150,11 @@ RESET:
     STA RESET_ACTION_2
 
 @gameReset:
+    ; Set documented PPUCTRL reset state: sprite CHR at $1000, BG CHR at $0000,
+    ; increment +1, 8x8 sprites, NMI disabled. NesdevWiki: "$FF = $10 on reset".
+    LDA #$10
+    STA ZP_PPUCTRL
+    STA PPUCTRL
     ; Leave NMI disabled until the game reset handler finishes its own early
     ; PPU and RAM initialization.
     CLI
