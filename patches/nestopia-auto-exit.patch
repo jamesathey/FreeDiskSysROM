@@ -1,0 +1,100 @@
+diff --git a/source/fltkui/fltkui.cpp b/source/fltkui/fltkui.cpp
+--- a/source/fltkui/fltkui.cpp
++++ b/source/fltkui/fltkui.cpp
+@@ -28,6 +28,7 @@
+  */
+ 
+ #include <algorithm>
++#include <cstdlib>
+ #include <chrono>
+ #include <filesystem>
+ #include <fstream>
+@@ -82,6 +83,11 @@ int frames{0};
+ int framefrags{0};
+ 
+ bool fdsgame{false};
++int auto_exit_frames{0};
++int auto_exit_count{0};
++std::string auto_exit_screenshot{};
++std::string auto_exit_state{};
++
+ 
+ NstWindow *nstwin{nullptr};
+ #ifdef __APPLE__
+@@ -173,6 +179,27 @@ void update_refreshrate(void) {
+     SDL_DestroyWindow(sdlwin);
+ }
+ 
++void maybe_auto_exit(const int executed_frames) {
++    if (!auto_exit_frames || executed_frames <= 0) {
++        return;
++    }
++
++    auto_exit_count += executed_frames;
++    if (auto_exit_count < auto_exit_frames) {
++        return;
++    }
++
++    if (!auto_exit_screenshot.empty()) {
++        videomgr->screenshot(auto_exit_screenshot);
++    }
++
++    if (!auto_exit_state.empty()) {
++        jgm->state_save(auto_exit_state);
++    }
++
++    FltkUi::quit();
++}
++
+ void exec_emu_vsync(void*) {
+     SDL_Event event;
+     while (SDL_PollEvent(&event)) {
+@@ -188,9 +215,14 @@ void exec_emu_vsync(void*) {
+     }
+ 
+     if (!paused) {
+-        for (int i = 0; i < frames * speed; i++) {
++        const int executed_frames = frames * speed;
++        for (int i = 0; i < executed_frames; i++) {
+             jgm->exec_frame();
+         }
++        maybe_auto_exit(executed_frames);
++    }
++    if (!nstwin->shown()) {
++        return;
+     }
+ 
+     glarea->redraw();
+@@ -205,9 +237,13 @@ void exec_emu_timer(void*) {
+     if (!paused) {
+         for (int i = 0; i < speed; i++) {
+             jgm->exec_frame();
+         }
++        maybe_auto_exit(speed);
++    }
++    if (!nstwin->shown()) {
++        return;
+     }
+ 
+     Fl::repeat_timeout(1.0 / jgm->get_frametime(), exec_emu_timer);
+     glarea->redraw();
+ }
+@@ -814,6 +850,18 @@ int main(int argc, char *argv[]) {
+         return 0;
+     }
+ 
++    if (const char *quit_after_frames = std::getenv("NESTOPIA_QUIT_AFTER_FRAMES")) {
++        auto_exit_frames = std::max(0, std::atoi(quit_after_frames));
++    }
++
++    if (const char *screenshot_path = std::getenv("NESTOPIA_SCREENSHOT")) {
++        auto_exit_screenshot = screenshot_path;
++    }
++
++    if (const char *state_path = std::getenv("NESTOPIA_STATE")) {
++        auto_exit_state = state_path;
++    }
++
+     jgm = new JGManager();
+ 
+     // Set default config options

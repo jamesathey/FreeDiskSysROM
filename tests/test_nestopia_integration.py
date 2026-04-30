@@ -29,6 +29,7 @@ class NestopiaIntegrationTests(unittest.TestCase):
         self.assertRegex(flake, r"\bnestopiaWithFreeDiskSysRom\s*=")
         self.assertRegex(flake, r"\bdebugNestopiaFdsRom\s*=")
         self.assertIn("third_party/nestopia", flake)
+        self.assertIn("patches/nestopia-auto-exit.patch", flake)
 
     def test_flake_exposes_nesert_golfing_fds_builds(self):
         flake = (ROOT / "flake.nix").read_text()
@@ -59,6 +60,17 @@ class NestopiaIntegrationTests(unittest.TestCase):
         self.assertIn("nix build .#nesertGolfingFds", readme)
         self.assertIn("nix run .#smokeTestNesertGolfingFds", readme)
         self.assertIn("third_party/nesertgolfing", readme)
+
+    def test_smoke_test_timeout_does_not_require_closing_gui_window(self):
+        flake = (ROOT / "flake.nix").read_text()
+        patch = ROOT / "patches" / "nestopia-auto-exit.patch"
+
+        self.assertIn("timeout --kill-after=2s", flake)
+        self.assertNotIn("timeout --foreground", flake)
+        self.assertIn('"$run_rc" -eq 137', flake)
+        self.assertIn("NESTOPIA_QUIT_AFTER_FRAMES", flake)
+        self.assertTrue(patch.exists())
+        self.assertIn("NESTOPIA_STATE", patch.read_text())
 
 
 if __name__ == "__main__":

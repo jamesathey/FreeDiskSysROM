@@ -158,6 +158,8 @@
             pkgs.libiconv
           ];
 
+          patches = [ ./patches/nestopia-auto-exit.patch ];
+
           postPatch = ''
             sed -i 's/\r$//' source/core/NstFds.cpp source/fltkui/jg.cpp
 
@@ -312,6 +314,7 @@
             fi
 
             smoke_seconds="''${NESTOPIA_SMOKE_SECONDS:-8}"
+            smoke_frames="''${NESTOPIA_SMOKE_FRAMES:-10}"
             rom_path="${nesertGolfingFds}/share/nesertgolfing/dgolf.fds"
             bios_path="${nestopiaWithFreeDiskSysRom}/share/nestopia/bios/disksys.rom"
             log_file="$(mktemp)"
@@ -321,9 +324,11 @@
             echo "ROM: $rom_path"
             echo "BIOS: $bios_path"
             echo "Timeout: $smoke_seconds s"
+            echo "Frames: $smoke_frames"
 
             set +e
-            timeout --foreground "$smoke_seconds"s \
+            timeout --kill-after=2s "$smoke_seconds"s \
+              env NESTOPIA_QUIT_AFTER_FRAMES="$smoke_frames" \
               ${nestopiaWithFreeDiskSysRom}/bin/nestopia "$rom_path" >"$log_file" 2>&1
             run_rc=$?
             set -e
@@ -335,7 +340,7 @@
               exit 1
             fi
 
-            if [[ "$run_rc" -eq 124 ]]; then
+            if [[ "$run_rc" -eq 124 || "$run_rc" -eq 137 ]]; then
               echo "No CPU jam observed within $smoke_seconds s."
               exit 0
             fi
