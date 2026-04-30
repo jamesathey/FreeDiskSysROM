@@ -16,11 +16,15 @@
 VRAMStructWriteImpl:
 	LDA PPUSTATUS ; clear PPUADDR latch
 	JSR FetchDirectPtr ; start of the buffer is now in ($00)
+	LDA #0
+	STA $05 ; count display-list call frames kept on the CPU stack
 @buffer:
 	LDY #0
 @structure:
 	LDA ($00),Y ; load high byte of destination PPU Address
-	BMI @done   ; >= $80 is the finish opcode
+	BPL @opcode ; >= $80 is the finish opcode
+	JMP @done
+@opcode:
 	CMP #$4C    ; "call" opcode
 	BEQ @call
 	CMP #$60    ; "return" opcode
@@ -95,20 +99,33 @@ VRAMStructWriteImpl:
 	PHA ; preserve the low address byte on the stack
 	TYA
 	PHA ; push the Y index onto the stack
+	INC $05
 	STX $00 ; write the address of the substructure
 	LDA $02
 	STA $01
 	JMP @buffer
 
 @return:
+	LDA $05
+	BEQ @done
 	PLA ; restore the Y index
 	TAY
 	PLA ; restore the low address byte
 	STA $00
 	PLA ; restore the high address byte
 	STA $01
+	DEC $05
 	JMP @structure
 
 @done:
+	LDA $05
+	BEQ @finish
+@unwind:
+	PLA
+	PLA
+	PLA
+	DEC $05
+	BNE @unwind
+@finish:
 	JSR PreventPalettePpuAddr
 	RTS

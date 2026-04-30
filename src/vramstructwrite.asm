@@ -13,7 +13,7 @@
 ; You should have received a copy of the GNU Lesser General Public License
 ; along with this program. If not, see <https://www.gnu.org/licenses/>.
 
-; Affects: A, X, Y, $00, $01, $02, $03, $04, $FF
+; Affects: A, X, Y, $00, $01, $02, $03, $04, $05, $06, $FF
 ; Parameters: Direct Pointer to VRAM buffer to be written
 API_ENTRYPOINT $e7bb
 VRAMStructWrite:

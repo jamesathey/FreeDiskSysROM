@@ -406,6 +406,7 @@
 
             nativeBuildInputs = [
               asm6f
+              pkgs.git
               python
             ];
 

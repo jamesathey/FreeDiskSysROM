@@ -431,6 +431,35 @@ class CpuRoutineTests(unittest.TestCase):
         ppudata_writes = [value for address, value in memory.writes if address == 0x2007]
         self.assertEqual(ppudata_writes[-3:], [0x11, 0x22, 0x33])
 
+    def test_vram_struct_write_terminator_in_substructure_restores_call_stack(self):
+        memory = TracingMemory([0x2007])
+        program = [
+            0x20,
+            self.labels["VRAMStructWrite"] & 0xFF,
+            self.labels["VRAMStructWrite"] >> 8,
+            0x00,
+            0x04,
+            0x4C,
+            0x00,
+            0x91,
+        ]
+
+        def setup(_, memory):
+            memory[0x9000:0x9000 + len(program)] = program
+            memory[0x0400:0x0403] = [0x4C, 0x20, 0x04]
+            memory[0x0420:0x0425] = [0x20, 0x00, 0x01, 0x44, 0xFF]
+
+        mpu, memory = run_program_with_memory(
+            self.rom,
+            0x9000,
+            0x9100,
+            memory,
+            setup,
+        )
+        ppudata_writes = [value for address, value in memory.writes if address == 0x2007]
+        self.assertEqual(ppudata_writes, [0x44])
+        self.assertEqual(mpu.sp, 0xFF)
+
     def test_xfer_byte_read_accepts_low_transfer_status_bit(self):
         def setup(_, memory):
             memory[0x00FA] = 0x04
