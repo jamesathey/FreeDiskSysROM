@@ -1,4 +1,5 @@
 import re
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -84,23 +85,31 @@ class NestopiaIntegrationTests(unittest.TestCase):
         self.assertIn('NESTOPIA_QUIT_AFTER_FRAMES="$smoke_frames"', flake)
 
     def test_nestopia_frontend_seeds_default_pad_bindings(self):
-        input_manager = (
-            ROOT / "third_party" / "nestopia" / "source" / "fltkui" / "inputmanager.cpp"
-        ).read_text()
+        patch = (ROOT / "patches" / "nestopia-auto-exit.patch").read_text()
 
-        self.assertIn("const int nespad_defaults[NDEFS_NESPAD]", input_manager)
-        self.assertIn('set_default_input("nespad1", defs_nespad[i], std::to_string(nespad_defaults[i]))', input_manager)
-        self.assertIn('set_default_input("nespad1j", defs_nespad[i], nespad_joystick_defaults[i])', input_manager)
+        self.assertIn("const int nespad_defaults[NDEFS_NESPAD]", patch)
+        self.assertIn('set_default_input("nespad1", defs_nespad[i], std::to_string(nespad_defaults[i]))', patch)
+        self.assertIn('set_default_input("nespad1j", defs_nespad[i], nespad_joystick_defaults[i])', patch)
 
     def test_nestopia_glarea_claims_focus_for_keyboard_input(self):
-        fltkui = (
-            ROOT / "third_party" / "nestopia" / "source" / "fltkui" / "fltkui.cpp"
-        ).read_text()
+        patch = (ROOT / "patches" / "nestopia-auto-exit.patch").read_text()
 
-        self.assertIn("case FL_FOCUS:", fltkui)
-        self.assertIn("case FL_UNFOCUS:", fltkui)
-        self.assertIn("glarea->take_focus();", fltkui)
-        self.assertIn("case FL_KEYDOWN: case FL_KEYUP:", fltkui)
+        self.assertIn("case FL_FOCUS:", patch)
+        self.assertIn("case FL_UNFOCUS:", patch)
+        self.assertIn("glarea->take_focus();", patch)
+        self.assertIn("case FL_KEYDOWN: case FL_KEYUP:", patch)
+
+    def test_nestopia_submodule_head_is_reachable_from_origin_master(self):
+        result = subprocess.run(
+            ["git", "branch", "-r", "--contains", "HEAD"],
+            cwd=ROOT / "third_party" / "nestopia",
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("origin/master", result.stdout)
 
 
 if __name__ == "__main__":

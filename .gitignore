@@ -1,8 +1,16 @@
-.vscode
-*.bin
-*.lst
-.direnv
+# Editor settings
+/.vscode/
+
+# Local development environments
+/.direnv/
+/.venv/
+
+# Python caches
 __pycache__/
 *.pyc
+
+# Generated build outputs
+/src/freedisksys.bin
+/src/freedisksys.lst
 /result
 /result-*
