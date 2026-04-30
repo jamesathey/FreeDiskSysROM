@@ -268,6 +268,38 @@ class CpuRoutineTests(unittest.TestCase):
         self.assertEqual(memory[0x00F9], 0xFF)
         self.assertEqual(memory[0x4026], 0xFF)
 
+    def test_reset_clears_program_zero_page_and_stack_before_loading_boot_files(self):
+        def setup(_, memory):
+            memory[0x0000:0x0800] = [0xA5] * 0x0800
+            memory[0x0102] = 0x00
+            memory[0x0103] = 0x00
+            memory[0x2002] = 0x80
+
+        _, memory = run_program(
+            self.rom,
+            self.labels["RESET"],
+            self.labels["LoadFiles"],
+            setup,
+        )
+        self.assertTrue(all(value == 0x00 for value in memory[0x0000:0x00F9]))
+        self.assertTrue(all(value == 0x00 for value in memory[0x0104:0x01FE]))
+        self.assertTrue(all(value == 0x00 for value in memory[0x0303:0x0800]))
+
+    def test_reset_initializes_sprite_dma_buffer_offscreen_before_loading_boot_files(self):
+        def setup(_, memory):
+            memory[0x0000:0x0800] = [0x5A] * 0x0800
+            memory[0x0102] = 0x00
+            memory[0x0103] = 0x00
+            memory[0x2002] = 0x80
+
+        _, memory = run_program(
+            self.rom,
+            self.labels["RESET"],
+            self.labels["LoadFiles"],
+            setup,
+        )
+        self.assertTrue(all(value == 0xFF for value in memory[0x0200:0x0300]))
+
     def test_reset_waits_for_inserted_disk_before_loading_boot_files(self):
         def setup(_, memory):
             memory[0x2002] = 0x80
@@ -281,6 +313,23 @@ class CpuRoutineTests(unittest.TestCase):
                 setup,
                 max_steps=1000,
             )
+
+    def test_game_reset_leaves_nmi_disabled_until_game_handler_runs(self):
+        def setup(_, memory):
+            memory[0x2002] = 0x80
+            memory[0x0102] = 0x35
+            memory[0x0103] = 0xAC
+            memory[0xDFFC] = 0x00
+            memory[0xDFFD] = 0x90
+
+        _, memory = run_program(
+            self.rom,
+            self.labels["RESET"],
+            0x9000,
+            setup,
+        )
+        self.assertEqual(memory[0x00FF], 0x00)
+        self.assertEqual(memory[0x2000], 0x00)
 
     def test_start_motor_keeps_drive_on_and_unreset(self):
         def setup(_, memory):

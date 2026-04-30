@@ -26,6 +26,38 @@ RESET:
     LDX #$FF
     TXS
 
+    ; Compatibility assumption: cold boot clears the program work areas while
+    ; leaving BIOS-owned reset/NMI control bytes intact.
+    LDA #0
+    TAX
+@clearZeroPage:
+    STA $00,X
+    INX
+    CPX #$F9
+    BCC @clearZeroPage
+
+    LDX #$04
+@clearStackPage:
+    STA $0100,X
+    INX
+    BNE @clearStackPage
+
+    LDA #$FF
+@clearOamBuffer:
+    STA $0200,X
+    INX
+    BNE @clearOamBuffer
+
+    LDA #0
+@clearWorkRam:
+    STA $0300,X
+    STA $0400,X
+    STA $0500,X
+    STA $0600,X
+    STA $0700,X
+    INX
+    BNE @clearWorkRam
+
     LDA #$C0
     STA JOYPAD2
 
@@ -112,13 +144,8 @@ RESET:
     STA RESET_ACTION_2
 
 @gameReset:
-    ; Keep NMIs disabled while boot files install the game's vectors at
-    ; $DFF6-$DFFF. Some boot loaders deliberately enable NMI by loading a byte
-    ; into PPUCTRL after those vectors are in place.
-    LDA #$80
-    STA ZP_PPUCTRL
-    STA PPUCTRL
-    CLI
+    ; Leave NMI disabled until the game reset handler finishes its own early
+    ; PPU and RAM initialization.
     JMP (DISK_RESET_VEC)
 
 BootDiskID:
