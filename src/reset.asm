@@ -58,8 +58,13 @@ RESET:
     INX
     BNE @clearWorkRam
 
+    LDA #0
+    STA DMC_FREQ
+
     LDA #$C0
     STA JOYPAD2
+    LDA #$0F
+    STA APUSTATUS
 
     ; don't allow NMIs until we're ready
     LDY #$00
@@ -109,6 +114,9 @@ RESET:
     LDA #$FF
     STA ZP_EXTCONN
     STA EXTCONNWR
+
+    LDA #$80
+    STA IRQ_ACTION
 
     LDA #$C0
     STA NMI_ACTION

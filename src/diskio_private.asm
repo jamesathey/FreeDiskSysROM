@@ -105,7 +105,7 @@ LoadFilesImpl:
 	DEC $06
 	BNE @loop
 @done:
-	LDA #OK
+	JSR VerifyAllRequestedFilesLoaded
 LoadFilesFinish:
 	PHA
 	JSR StopMotorImpl
@@ -390,6 +390,31 @@ FileMatchTestImpl:
 	STA $09
 	INC $0E
 @done:
+	RTS
+
+VerifyAllRequestedFilesLoaded:
+	LDY #0
+	LDA ($02),Y
+	CMP #$FF
+	BEQ @ok
+	LDX #0
+@count:
+	INX
+	INY
+	CPX #20
+	BEQ @compare
+	LDA ($02),Y
+	CMP #$FF
+	BNE @count
+@compare:
+	TXA
+	CMP $0E
+	BEQ @ok
+	BCC @ok
+	LDA #FILE_NOT_FOUND
+	RTS
+@ok:
+	LDA #OK
 	RTS
 
 SkipFilesImpl:

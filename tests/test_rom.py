@@ -127,6 +127,23 @@ def run_subroutine(rom, address, setup=None, max_steps=10000):
     raise AssertionError(f"subroutine at ${address:04X} did not return")
 
 
+def run_subroutine_with_memory(rom, address, memory, setup=None, max_steps=10000):
+    memory[0xE000:0x10000] = rom
+    sentinel = 0x0200
+    return_address = sentinel - 1
+    memory[0x01FE] = return_address & 0xFF
+    memory[0x01FF] = return_address >> 8
+    mpu = MPU(memory=memory, pc=address)
+    mpu.sp = 0xFD
+    if setup:
+        setup(mpu, memory)
+    for _ in range(max_steps):
+        if mpu.pc == sentinel:
+            return mpu, memory
+        mpu.step()
+    raise AssertionError(f"subroutine at ${address:04X} did not return")
+
+
 def run_program(rom, pc, sentinel, setup, max_steps=10000):
     memory = [0] * 0x10000
     memory[0xE000:0x10000] = rom
@@ -154,6 +171,26 @@ class TracingMemory(list):
         if key in self.trace_addresses:
             self.writes.append((key, value))
         super().__setitem__(key, value)
+
+
+class DiskReadMemory(TracingMemory):
+    def __init__(self, stream):
+        super().__init__([0x4025])
+        self.stream = list(stream)
+        self.reads = []
+
+    def __getitem__(self, key):
+        if isinstance(key, slice):
+            return super().__getitem__(key)
+        if key == 0x4030:
+            self.reads.append(key)
+            return 0x02
+        if key == 0x4031:
+            self.reads.append(key)
+            if not self.stream:
+                return 0x00
+            return self.stream.pop(0) & 0xFF
+        return super().__getitem__(key)
 
 
 def run_program_with_memory(rom, pc, sentinel, memory, setup, max_steps=10000):
@@ -246,6 +283,44 @@ class CpuRoutineTests(unittest.TestCase):
         self.assertEqual(memory[0x0009], 0x00)
         self.assertEqual(memory[0x000E], 0x03)
 
+    def test_load_files_reports_missing_explicit_file_id(self):
+        disk_id = [0x01, 0x5A, 0x45, 0x4C, 0x20, 0x00, 0x01, 0x00, 0x00, 0x00]
+        signature = [0x2A, 0x4E, 0x49, 0x4E, 0x54, 0x45, 0x4E, 0x44, 0x4F, 0x2D, 0x48, 0x56, 0x43, 0x2A]
+        disk_header = [0x01] + signature + disk_id + [0x03] + [0x00] * 30 + [0x91, 0x88]
+        file_amount = [0x02, 0x01, 0x91, 0x88]
+        file_header = [0x03, 0x00, 0x02] + [0x00] * 8 + [0x00, 0x60, 0x01, 0x00, 0x00] + [0x91, 0x88]
+        file_data = [0x04, 0xA5, 0x91, 0x88]
+        memory = DiskReadMemory(disk_header + file_amount + file_header + file_data)
+        program = [
+            0x20,
+            self.labels["LoadFiles"] & 0xFF,
+            self.labels["LoadFiles"] >> 8,
+            0x00,
+            0x04,
+            0x20,
+            0x04,
+        ]
+
+        def setup(_, memory):
+            memory[0x00FA] = 0x2E
+            memory[0x4032] = 0x00
+            memory[0x4033] = 0x80
+            memory[0x0400:0x040A] = disk_id
+            memory[0x0420:0x0423] = [0x02, 0x03, 0xFF]
+            memory[0x8000:0x8000 + len(program)] = program
+
+        mpu, memory = run_program_with_memory(
+            self.rom,
+            0x8000,
+            0x8007,
+            memory,
+            setup,
+            max_steps=20000,
+        )
+        self.assertEqual(mpu.a, 0x40)
+        self.assertEqual(mpu.y, 0x01)
+        self.assertEqual(memory[0x6000], 0xA5)
+
     def test_reset_initializes_nmi_action_before_loading_boot_files(self):
         def setup(_, memory):
             memory[0x2002] = 0x80
@@ -257,6 +332,19 @@ class CpuRoutineTests(unittest.TestCase):
             setup,
         )
         self.assertEqual(memory[0x0100], 0xC0)
+
+    def test_reset_initializes_irq_action_before_loading_boot_files(self):
+        def setup(_, memory):
+            memory[0x0101] = 0x5A
+            memory[0x2002] = 0x80
+
+        _, memory = run_program(
+            self.rom,
+            self.labels["RESET"],
+            self.labels["LoadFiles"],
+            setup,
+        )
+        self.assertEqual(memory[0x0101], 0x80)
 
     def test_reset_leaves_nmi_disabled_before_loading_boot_files(self):
         def setup(_, memory):
@@ -308,6 +396,21 @@ class CpuRoutineTests(unittest.TestCase):
         )
         self.assertEqual(memory[0x4080], 0x80)
         self.assertEqual(memory[0x408A], 0xE8)
+
+    def test_reset_initializes_apu_sound_registers_before_loading_boot_files(self):
+        def setup(_, memory):
+            memory[0x2002] = 0x80
+            memory[0x4010] = 0xFF
+
+        _, memory = run_program(
+            self.rom,
+            self.labels["RESET"],
+            self.labels["LoadFiles"],
+            setup,
+        )
+        self.assertEqual(memory[0x4010], 0x00)
+        self.assertEqual(memory[0x4015], 0x0F)
+        self.assertEqual(memory[0x4017], 0xC0)
 
     def test_reset_clears_program_zero_page_and_stack_before_loading_boot_files(self):
         def setup(_, memory):
@@ -684,6 +787,27 @@ class CpuRoutineTests(unittest.TestCase):
         self.assertEqual(len(ppudata_writes), 1024)
         self.assertEqual(ppudata_writes[:960], [0xF4] * 960)
         self.assertEqual(ppudata_writes[960:], [0x00] * 64)
+
+    def test_check_disk_header_reads_valid_signature_block(self):
+        disk_id = [0x01, 0x5A, 0x45, 0x4C, 0x20, 0x00, 0x01, 0x00, 0x00, 0x00]
+        signature = [0x2A, 0x4E, 0x49, 0x4E, 0x54, 0x45, 0x4E, 0x44, 0x4F, 0x2D, 0x48, 0x56, 0x43, 0x2A]
+        stream = [0x00, 0x80, 0x01] + signature + disk_id + [0x03] + [0x00] * 30 + [0x91, 0x88]
+        memory = DiskReadMemory(stream)
+
+        def setup(_, memory):
+            memory[0x00FA] = 0x2D
+            memory[0x0000] = 0x00
+            memory[0x0001] = 0x04
+            memory[0x0400:0x040A] = disk_id
+
+        mpu, memory = run_subroutine_with_memory(
+            self.rom,
+            self.labels["CheckDiskHeader"],
+            memory,
+            setup,
+        )
+        self.assertEqual(mpu.a, 0x00)
+        self.assertEqual(memory[0x0008], 0x03)
 
     def test_xfer_byte_read_accepts_low_transfer_status_bit(self):
         def setup(_, memory):
