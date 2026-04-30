@@ -140,6 +140,34 @@ def run_program(rom, pc, sentinel, setup, max_steps=10000):
     raise AssertionError(f"program at ${pc:04X} did not reach ${sentinel:04X}")
 
 
+class TracingMemory(list):
+    def __init__(self, trace_addresses):
+        super().__init__([0] * 0x10000)
+        self.trace_addresses = set(trace_addresses)
+        self.writes = []
+
+    def __setitem__(self, key, value):
+        if isinstance(key, slice):
+            super().__setitem__(key, value)
+            return
+        value &= 0xFF
+        if key in self.trace_addresses:
+            self.writes.append((key, value))
+        super().__setitem__(key, value)
+
+
+def run_program_with_memory(rom, pc, sentinel, memory, setup, max_steps=10000):
+    memory[0xE000:0x10000] = rom
+    mpu = MPU(memory=memory, pc=pc)
+    if setup:
+        setup(mpu, memory)
+    for _ in range(max_steps):
+        if mpu.pc == sentinel:
+            return mpu, memory
+        mpu.step()
+    raise AssertionError(f"program at ${pc:04X} did not reach ${sentinel:04X}")
+
+
 class RomBuildTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -346,6 +374,62 @@ class CpuRoutineTests(unittest.TestCase):
         _, memory = run_subroutine(self.rom, self.labels["StartXfer"], setup)
         self.assertEqual(memory[0x00FA], 0xAD)
         self.assertEqual(memory[0x4025], 0xAD)
+
+    def test_vram_struct_write_calls_substructure_and_resumes_parent(self):
+        memory = TracingMemory([0x2007])
+        program = [
+            0x20,
+            self.labels["VRAMStructWrite"] & 0xFF,
+            self.labels["VRAMStructWrite"] >> 8,
+            0x00,
+            0x04,
+            0x4C,
+            0x00,
+            0x91,
+        ]
+
+        def setup(_, memory):
+            memory[0x9000:0x9000 + len(program)] = program
+            memory[0x0400:0x0408] = [
+                0x4C, 0x20, 0x04,
+                0x20, 0x02, 0x01, 0x33,
+                0xFF,
+            ]
+            memory[0x0420:0x0426] = [0x20, 0x00, 0x02, 0x11, 0x22, 0x60]
+
+        run_program_with_memory(self.rom, 0x9000, 0x9100, memory, setup)
+        ppudata_writes = [value for address, value in memory.writes if address == 0x2007]
+        self.assertEqual(ppudata_writes, [0x11, 0x22, 0x33])
+
+    def test_vram_struct_write_call_return_crosses_256_byte_boundary(self):
+        memory = TracingMemory([0x2007])
+        program = [
+            0x20,
+            self.labels["VRAMStructWrite"] & 0xFF,
+            self.labels["VRAMStructWrite"] >> 8,
+            0x00,
+            0x04,
+            0x4C,
+            0x00,
+            0x91,
+        ]
+
+        def setup(_, memory):
+            memory[0x9000:0x9000 + len(program)] = program
+            offset = 0x0400
+            for _ in range(3):
+                memory[offset:offset + 64] = [0x20, 0x00, 61] + [0x10] * 61
+                offset += 64
+            memory[offset:offset + 61] = [0x20, 0x00, 58] + [0x20] * 58
+            offset += 61
+            self.assertEqual(offset, 0x04FD)
+            memory[offset:offset + 3] = [0x4C, 0x20, 0x05]
+            memory[0x0500:0x0505] = [0x20, 0x02, 0x01, 0x33, 0xFF]
+            memory[0x0520:0x0526] = [0x20, 0x01, 0x02, 0x11, 0x22, 0x60]
+
+        run_program_with_memory(self.rom, 0x9000, 0x9100, memory, setup, max_steps=30000)
+        ppudata_writes = [value for address, value in memory.writes if address == 0x2007]
+        self.assertEqual(ppudata_writes[-3:], [0x11, 0x22, 0x33])
 
     def test_xfer_byte_read_accepts_low_transfer_status_bit(self):
         def setup(_, memory):

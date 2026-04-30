@@ -441,6 +441,8 @@ StartMotor:
 
 ; private functions
 
+INCLUDE vramstructwrite_impl.asm
+
 ; Checks whether the little-endian address provided in ($02) plus the offset in
 ; $04 is in the range $3Fxx (or one of its mirrors). Checks the current PPU
 ; increment mode to do the correct arithmetic. If the current PPU address is in
