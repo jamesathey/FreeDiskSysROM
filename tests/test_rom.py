@@ -1,0 +1,310 @@
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from py65.devices.mpu6502 import MPU
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SRC = ROOT / "src"
+ASM6F = os.environ.get("ASM6F", "asm6f")
+
+PUBLIC_API = {
+    "Delay131": 0xE149,
+    "Delayms": 0xE153,
+    "DisPFObj": 0xE161,
+    "EnPFObj": 0xE16B,
+    "DisObj": 0xE171,
+    "EnObj": 0xE178,
+    "DisPF": 0xE17E,
+    "EnPF": 0xE185,
+    "NMI": 0xE18B,
+    "VINTWait": 0xE1B2,
+    "IRQ": 0xE1C7,
+    "LoadFiles": 0xE1F8,
+    "AppendFile": 0xE237,
+    "WriteFile": 0xE239,
+    "CheckFileCount": 0xE2B7,
+    "AdjustFileCount": 0xE2BB,
+    "SetFileCount1": 0xE301,
+    "SetFileCount": 0xE305,
+    "GetDiskInfo": 0xE32A,
+    "AddYtoPtr0A": 0xE3DA,
+    "GetHardCodedPointers": 0xE3E7,
+    "GetHardCodedPointersWriteProtected": 0xE3EA,
+    "CheckDiskHeader": 0xE445,
+    "GetNumFiles": 0xE484,
+    "SetNumFiles": 0xE492,
+    "FileMatchTest": 0xE4A0,
+    "SkipFiles": 0xE4DA,
+    "LoadData": 0xE4F9,
+    "ReadData": 0xE506,
+    "SaveData": 0xE5B5,
+    "WaitForDriveReady": 0xE64D,
+    "StopMotor": 0xE685,
+    "CheckBlockType": 0xE68F,
+    "WriteBlockType": 0xE6B0,
+    "StartXfer": 0xE6E3,
+    "EndOfBlockRead": 0xE706,
+    "EndOfBlkWrite": 0xE729,
+    "XferDone": 0xE778,
+    "Xfer1stByte": 0xE794,
+    "XferByte": 0xE7A3,
+    "VRAMStructWrite": 0xE7BB,
+    "FetchDirectPtr": 0xE844,
+    "WriteVRAMBuffers": 0xE86A,
+    "ReadIndividualVRAMBytes": 0xE8B3,
+    "PrepareVRAMString": 0xE8D2,
+    "PrepareVRAMStrings": 0xE8E1,
+    "GetVRAMBufferByte": 0xE94F,
+    "Pixel2NamConv": 0xE97D,
+    "Nam2PixelConv": 0xE997,
+    "Random": 0xE9B1,
+    "SpriteDMA": 0xE9C8,
+    "CounterLogic": 0xE9D3,
+    "ReadPads": 0xE9EB,
+    "ReadDownPads": 0xEA1A,
+    "ReadOrDownPads": 0xEA1F,
+    "ReadDownVerifyPads": 0xEA36,
+    "ReadOrDownVerifyPads": 0xEA4C,
+    "ReadDownExpPads": 0xEA68,
+    "VRAMFill": 0xEA84,
+    "MemFill": 0xEAD2,
+    "SetScroll": 0xEAEA,
+    "JumpEngine": 0xEAFD,
+    "ReadKeyboard": 0xEB13,
+    "LoadTileset": 0xEBAF,
+    "UploadObject": 0xEC22,
+    "StartMotor": 0xEE17,
+}
+
+
+def assemble():
+    tempdir = Path(tempfile.mkdtemp(prefix="freedisksysrom-test-"))
+    shutil.copytree(SRC, tempdir / "src")
+    subprocess.run(
+        [ASM6F, "-l", "freedisksys.asm"],
+        cwd=tempdir / "src",
+        check=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    rom = (tempdir / "src" / "freedisksys.bin").read_bytes()
+    listing = (tempdir / "src" / "freedisksys.lst").read_text()
+    shutil.rmtree(tempdir)
+    return rom, listing
+
+
+def labels_from_listing(listing):
+    labels = {}
+    for line in listing.splitlines():
+        match = re.match(r"^0([0-9A-F]{4}).*?\b([A-Za-z_][A-Za-z0-9_]*):", line)
+        if match:
+            labels[match.group(2)] = int(match.group(1), 16)
+    return labels
+
+
+def run_subroutine(rom, address, setup=None, max_steps=10000):
+    memory = [0] * 0x10000
+    memory[0xE000:0x10000] = rom
+    sentinel = 0x0200
+    return_address = sentinel - 1
+    memory[0x01FE] = return_address & 0xFF
+    memory[0x01FF] = return_address >> 8
+    mpu = MPU(memory=memory, pc=address)
+    mpu.sp = 0xFD
+    if setup:
+        setup(mpu, memory)
+    for _ in range(max_steps):
+        if mpu.pc == sentinel:
+            return mpu, memory
+        mpu.step()
+    raise AssertionError(f"subroutine at ${address:04X} did not return")
+
+
+def run_program(rom, pc, sentinel, setup, max_steps=10000):
+    memory = [0] * 0x10000
+    memory[0xE000:0x10000] = rom
+    mpu = MPU(memory=memory, pc=pc)
+    if setup:
+        setup(mpu, memory)
+    for _ in range(max_steps):
+        if mpu.pc == sentinel:
+            return mpu, memory
+        mpu.step()
+    raise AssertionError(f"program at ${pc:04X} did not reach ${sentinel:04X}")
+
+
+class RomBuildTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.rom, cls.listing = assemble()
+        cls.labels = labels_from_listing(cls.listing)
+
+    def test_rom_is_exactly_one_fds_bios_bank(self):
+        self.assertEqual(len(self.rom), 8192)
+
+    def test_public_api_addresses_are_stable(self):
+        for label, expected in PUBLIC_API.items():
+            with self.subTest(label=label):
+                self.assertEqual(self.labels[label], expected)
+
+    def test_interrupt_vectors_point_to_bios_handlers(self):
+        vectors = {
+            "NMI": int.from_bytes(self.rom[0x1FFA:0x1FFC], "little"),
+            "RESET": int.from_bytes(self.rom[0x1FFC:0x1FFE], "little"),
+            "IRQ": int.from_bytes(self.rom[0x1FFE:0x2000], "little"),
+        }
+        self.assertEqual(vectors["NMI"], self.labels["NMI"])
+        self.assertEqual(vectors["RESET"], self.labels["RESET"])
+        self.assertEqual(vectors["IRQ"], self.labels["IRQ"])
+
+
+class CpuRoutineTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.rom, cls.listing = assemble()
+        cls.labels = labels_from_listing(cls.listing)
+
+    def test_add_y_to_pointer_0a(self):
+        def setup(mpu, memory):
+            memory[0x000A] = 0xF0
+            memory[0x000B] = 0x12
+            mpu.y = 0x20
+
+        _, memory = run_subroutine(self.rom, self.labels["AddYtoPtr0A"], setup)
+        self.assertEqual(memory[0x000A], 0x10)
+        self.assertEqual(memory[0x000B], 0x13)
+
+    def test_file_match_test_matches_explicit_file_id(self):
+        def setup(mpu, memory):
+            memory[0x0002] = 0x00
+            memory[0x0003] = 0x04
+            memory[0x0007] = 0x04
+            memory[0x000E] = 0x02
+            memory[0x0400:0x0404] = [0x02, 0x03, 0x04, 0xFF]
+
+        _, memory = run_subroutine(self.rom, self.labels["FileMatchTest"], setup)
+        self.assertEqual(memory[0x0009], 0x00)
+        self.assertEqual(memory[0x000E], 0x03)
+
+    def test_file_match_test_rejects_missing_file_id(self):
+        def setup(mpu, memory):
+            memory[0x0002] = 0x00
+            memory[0x0003] = 0x04
+            memory[0x0007] = 0x05
+            memory[0x000E] = 0x02
+            memory[0x0400:0x0404] = [0x02, 0x03, 0x04, 0xFF]
+
+        _, memory = run_subroutine(self.rom, self.labels["FileMatchTest"], setup)
+        self.assertEqual(memory[0x0009], 0xFF)
+        self.assertEqual(memory[0x000E], 0x02)
+
+    def test_file_match_test_matches_boot_file_id(self):
+        def setup(mpu, memory):
+            memory[0x0002] = 0x00
+            memory[0x0003] = 0x04
+            memory[0x0007] = 0x03
+            memory[0x0008] = 0x03
+            memory[0x000E] = 0x02
+            memory[0x0400] = 0xFF
+
+        _, memory = run_subroutine(self.rom, self.labels["FileMatchTest"], setup)
+        self.assertEqual(memory[0x0009], 0x00)
+        self.assertEqual(memory[0x000E], 0x03)
+
+    def test_get_hardcoded_pointers_fetches_one_pointer(self):
+        def setup(mpu, memory):
+            memory[0x4032] = 0x00
+            memory[0x4033] = 0x80
+            memory[0x8000:0x8006] = [
+                0x20, 0x00, 0x90,  # JSR $9000
+                0x34, 0x12,        # direct pointer
+                0xEA,              # sentinel
+            ]
+            memory[0x9000:0x9006] = [
+                0xA9, 0x55,        # LDA #$55
+                0x20, 0xE7, 0xE3,  # JSR GetHardCodedPointers
+                0x60,              # RTS
+            ]
+
+        mpu, memory = run_program(self.rom, 0x8000, 0x8005, setup)
+        self.assertEqual(mpu.a, 0x00)
+        self.assertEqual(memory[0x0000], 0x34)
+        self.assertEqual(memory[0x0001], 0x12)
+        self.assertEqual(memory[0x0002], 0x55)
+
+    def test_get_hardcoded_pointers_fetches_two_pointers(self):
+        def setup(mpu, memory):
+            memory[0x4032] = 0x00
+            memory[0x4033] = 0x80
+            memory[0x8000:0x8008] = [
+                0x20, 0x00, 0x90,  # JSR $9000
+                0x34, 0x12,
+                0x78, 0x56,
+                0xEA,              # sentinel
+            ]
+            memory[0x9000:0x9006] = [
+                0xA9, 0xFF,        # LDA #$FF
+                0x20, 0xE7, 0xE3,  # JSR GetHardCodedPointers
+                0x60,              # RTS
+            ]
+
+        mpu, memory = run_program(self.rom, 0x8000, 0x8007, setup)
+        self.assertEqual(mpu.a, 0x00)
+        self.assertEqual(memory[0x0000:0x0004], [0x34, 0x12, 0x78, 0x56])
+
+    def test_get_hardcoded_pointers_write_protect_returns_to_outer_caller(self):
+        def setup(mpu, memory):
+            memory[0x4032] = 0x04
+            memory[0x4033] = 0x80
+            memory[0x8000:0x8006] = [
+                0x20, 0x00, 0x90,  # JSR $9000
+                0x34, 0x12,
+                0xEA,              # sentinel
+            ]
+            memory[0x9000:0x9008] = [
+                0xA9, 0x00,        # LDA #$00
+                0x20, 0xEA, 0xE3,  # JSR GetHardCodedPointersWriteProtected
+                0xA9, 0x99,        # should be skipped on error
+                0x60,
+            ]
+
+        mpu, _ = run_program(self.rom, 0x8000, 0x8005, setup)
+        self.assertEqual(mpu.a, 0x03)
+
+    def test_upload_object_uses_direct_tile_arrangement(self):
+        def setup(mpu, memory):
+            memory[0x0000] = 0x00
+            memory[0x0001] = 0x04
+            memory[0x0400:0x040C] = [
+                0x00,  # render
+                0x20,  # y
+                0x00,  # fractional y
+                0x30,  # x
+                0x00,  # fractional x
+                0x01,  # animation frame
+                0x00,
+                0x10,  # direct tile id, big endian pointer value $0010
+                0x00,  # no flips
+                0x02,  # palette
+                0x22,  # 2 high by 2 wide
+                0x00,  # OAM byte offset
+            ]
+
+        _, memory = run_subroutine(self.rom, self.labels["UploadObject"], setup)
+        self.assertEqual(memory[0x0200:0x0210], [
+            0x20, 0x14, 0x02, 0x30,
+            0x28, 0x15, 0x02, 0x30,
+            0x20, 0x16, 0x02, 0x38,
+            0x28, 0x17, 0x02, 0x38,
+        ])
+
+
+if __name__ == "__main__":
+    unittest.main()

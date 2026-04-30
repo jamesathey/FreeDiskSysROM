@@ -49,6 +49,11 @@
             platforms = pkgs.lib.platforms.unix;
           };
         };
+
+      pythonFor = pkgs:
+        pkgs.python3.withPackages (ps: [
+          ps.py65
+        ]);
     in
     {
       packages = forAllSystems (
@@ -81,17 +86,50 @@
         }
       );
 
+      checks = forAllSystems (
+        pkgs:
+        let
+          asm6f = asm6fFor pkgs;
+          python = pythonFor pkgs;
+        in
+        {
+          default = pkgs.stdenvNoCC.mkDerivation {
+            pname = "freedisksysrom-tests";
+            version = "0-unstable";
+            src = self;
+
+            nativeBuildInputs = [
+              asm6f
+              python
+            ];
+
+            buildPhase = ''
+              runHook preBuild
+              python -m unittest discover -s tests
+              runHook postBuild
+            '';
+
+            installPhase = ''
+              runHook preInstall
+              touch "$out"
+              runHook postInstall
+            '';
+          };
+        }
+      );
+
       devShells = forAllSystems (
         pkgs:
         let
           asm6f = asm6fFor pkgs;
+          python = pythonFor pkgs;
         in
         {
           default = pkgs.mkShell {
             packages = [
               asm6f
               pkgs.gnumake
-              pkgs.python3
+              python
             ];
 
             shellHook = ''

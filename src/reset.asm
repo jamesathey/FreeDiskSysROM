@@ -23,6 +23,11 @@ DISK_RESET_VEC EQU $DFFC
 RESET:
     SEI ; disable interrupts
     CLD ; clear decimal mode flag, which doesn't work on the 2A03 anyway
+    LDX #$FF
+    TXS
+
+    LDA #$C0
+    STA JOYPAD2
 
     ; don't allow NMIs until we're ready
     LDY #$00
@@ -76,3 +81,35 @@ RESET:
     STA $301
     LDA #$80 ; "end" opcode for the write buffer
     STA $302
+
+    LDA RESET_ACTION_1
+    CMP #$35
+    BNE @coldBoot
+    LDA RESET_ACTION_2
+    CMP #$53
+    BEQ @gameReset
+    CMP #$AC
+    BEQ @gameReset
+
+@coldBoot:
+    JSR LoadFiles
+    DW BootDiskID
+    DW BootFileList
+    BEQ @bootLoaded
+@bootError:
+    JMP @bootError
+
+@bootLoaded:
+    LDA #$35
+    STA RESET_ACTION_1
+    LDA #$AC
+    STA RESET_ACTION_2
+
+@gameReset:
+    CLI
+    JMP (DISK_RESET_VEC)
+
+BootDiskID:
+    DB $FF,$FF,$FF,$FF,$FF,$FF,$00,$00,$FF,$FF
+BootFileList:
+    DB $FF

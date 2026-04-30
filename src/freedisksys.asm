@@ -70,17 +70,20 @@ WRONG_GAME_VER EQU $06 ; Wrong game version
 WRONG_SIDE_NUM EQU $07 ; a,b side, wrong side number
 WRONG_DISK_NUM EQU $08 ; disk no., wrong disk number
 WRONG_ADDL_DISK_ID1 EQU $09 ; wrong additional disk ID 1
-WRONG_ADDL_DISK_ID2 EQU $0a ; wrong additional disk ID 2
+WRONG_ADDL_DISK_ID2 EQU $10 ; wrong unknown disk ID field
 APPROVAL_CHECK_FAILED EQU $20 ; disk trouble, approval check failed
 WRONG_SIGNATURE EQU $21 ; disk trouble, '*NINTENDO-HVC*' string in block 1 doesn't match
 BLOCK_TYPE_1_EXPECTED EQU $22 ; disk trouble, block type 1 expected
 BLOCK_TYPE_2_EXPECTED EQU $23 ; disk trouble, block type 2 expected
 BLOCK_TYPE_3_EXPECTED EQU $24 ; disk trouble, block type 3 expected
 BLOCK_TYPE_4_EXPECTED EQU $25 ; disk trouble, block type 4 expected
+READBACK_FAILED EQU $26 ; disk trouble, readback verification failed
 BLOCK_FAILED_CRC EQU $27 ;	disk trouble, ($4030.4) block failed CRC
 EOF_READ EQU $28 ; disk trouble, ($4030.6) file ends prematurely during read
 EOF_WRITE EQU $29 ; disk trouble, ($4030.6) file ends prematurely during write
 DISK_FULL EQU $30 ; disk trouble, ($4032.1) disk is full
+FILE_COUNT_TOO_LARGE EQU $31 ; disk trouble, requested file count is too large
+FILE_NOT_FOUND EQU $40 ; LoadFiles couldn't load all requested files
 
 MACRO API_ENTRYPOINT address
 	IF $ > #address
@@ -109,7 +112,7 @@ INCLUDE irq.asm
 ; Returns: A = error #, Y = # of files loaded
 API_ENTRYPOINT $e1f8
 LoadFiles:
-	RTS
+	JMP LoadFilesImpl
 
 ; Appends the file data given by DiskID to the disk. This means that the file
 ; is tacked onto the end of the disk, and the disk file count is incremented.
@@ -120,7 +123,7 @@ LoadFiles:
 ; Returns: A = error #
 API_ENTRYPOINT $e237
 AppendFile:
-	RTS
+	LDA #$FF
 
 ; Same as "Append File", but instead of writing the file to the end of the
 ; disk, A specifies the sequential position on the disk to write the file (0
@@ -131,7 +134,7 @@ AppendFile:
 ; Returns: A = error #
 API_ENTRYPOINT $e239
 WriteFile:
-	RTS
+	JMP WriteFileImpl
 
 ; Reads in disk's file count, compares it to A, then sets the disk's file count
 ; to A.
@@ -139,7 +142,7 @@ WriteFile:
 ; Returns: A = error #
 API_ENTRYPOINT $e2b7
 CheckFileCount:
-	RTS
+	JMP CheckFileCountImpl
 
 ; Reads in disk's file count, decrements it by A, then writes the new value
 ; back.
@@ -147,31 +150,38 @@ CheckFileCount:
 ; Returns: A = error #
 API_ENTRYPOINT $e2bb
 AdjustFileCount:
-	RTS
+	JMP AdjustFileCountImpl
 
 ; Set the file count to A + 1
 ; Parameters: Pointer to Disk ID, A = file count minus one = # of the last file
 ; Returns: A = error #
 API_ENTRYPOINT $e301
 SetFileCount1:
-	RTS
+	JMP SetFileCount1Impl
 
 ; Set the file count to A
 ; Parameters: Pointer to Disk ID, A = file count
 ; Returns: A = error #
 API_ENTRYPOINT $e305
 SetFileCount:
-	RTS
+	JMP SetFileCountImpl
 
 ; Fills provided DiskInfo structure with data read off the current disk.
 ; Parameters: Pointer to Disk Info
 ; Returns: A = error #
 API_ENTRYPOINT $e32a
 GetDiskInfo:
-	RTS
+	JMP GetDiskInfoImpl
 
 API_ENTRYPOINT $e3da
 AddYtoPtr0A:
+	TYA
+	CLC
+	ADC $0A
+	STA $0A
+	BCC @done
+	INC $0B
+@done:
 	RTS
 
 INCLUDE gethardcodedpointers.asm
@@ -183,18 +193,18 @@ INCLUDE gethardcodedpointers.asm
 ; Parameters: Pointer to 10 byte string at $00
 API_ENTRYPOINT $e445
 CheckDiskHeader:
-	RTS
+	JMP CheckDiskHeaderImpl
 
 ; Reads number of files stored on disk, stores the result in $06
 API_ENTRYPOINT $e484
 GetNumFiles:
-	RTS
+	JMP GetNumFilesImpl
 
 ; Writes new number of files to disk header.
 ; Parameters: A = number of files
 API_ENTRYPOINT $e492
 SetNumFiles:
-	RTS
+	JMP SetNumFilesImpl
 
 ; Uses a byte string pointed at by Ptr($02) to tell the disk system which files
 ; to load. The file ID's number is searched for in the string. If an exact
@@ -205,57 +215,57 @@ SetNumFiles:
 ; Parameters: Pointer to FileID list at $02
 API_ENTRYPOINT $e4a0
 FileMatchTest:
-	RTS
+	JMP FileMatchTestImpl
 
 ; Skips over specified number of files.
 ; Parameters: Number of files to skip in $06
 API_ENTRYPOINT $e4da
 SkipFiles:
-	RTS
+	JMP SkipFilesImpl
 
 API_ENTRYPOINT $e4f9
 LoadData:
-	RTS
+	JMP LoadDataImpl
 
 API_ENTRYPOINT $e506
 ReadData:
-	RTS
+	JMP ReadDataImpl
 
 API_ENTRYPOINT $e5b5
 SaveData:
-	RTS
+	JMP SaveDataImpl
 
 API_ENTRYPOINT $e64d
 WaitForDriveReady:
-	RTS
+	JMP WaitForDriveReadyImpl
 
 API_ENTRYPOINT $e685
 StopMotor:
-	RTS
+	JMP StopMotorImpl
 
 API_ENTRYPOINT $e68f
 CheckBlockType:
-	RTS
+	JMP CheckBlockTypeImpl
 
 API_ENTRYPOINT $e6b0
 WriteBlockType:
-	RTS
+	JMP WriteBlockTypeImpl
 
 API_ENTRYPOINT $e6e3
 StartXfer:
-	RTS
+	JMP StartXferImpl
 
 API_ENTRYPOINT $e706
 EndOfBlockRead:
-	RTS
+	JMP EndOfBlockReadImpl
 
 API_ENTRYPOINT $e729
 EndOfBlkWrite:
-	RTS
+	JMP EndOfBlkWriteImpl
 
 API_ENTRYPOINT $e778
 XferDone:
-	RTS
+	JMP XferDoneImpl
 
 ; Waits for the first byte to be transferred between the drive and RAM adapter.
 ; Does not know or care whether it's a read or write. An interrupt is involved,
@@ -266,7 +276,7 @@ XferDone:
 ; Returns: A = byte read from disk (if this is a read)
 API_ENTRYPOINT $e794
 Xfer1stByte:
-	RTS
+	JMP XferByteImpl
 
 ; Waits for a byte to be transferred between the drive and the RAM adapter.
 ; Does not know or care whether it's a read or write. An interrupt is involved,
@@ -277,7 +287,7 @@ Xfer1stByte:
 ; Returns: A = byte read from disk (if this is a read)
 API_ENTRYPOINT $e7a3
 XferByte:
-	RTS
+	JMP XferByteImpl
 
 ; VRAM Buffers
 ;  The structure of VRAM buffers are as follows:
@@ -414,7 +424,7 @@ JumpEngine:
 ; Read Family Basic Keyboard expansion
 API_ENTRYPOINT $eb13
 ReadKeyboard:
-	RTS
+	JMP ReadKeyboardImpl
 
 INCLUDE loadtileset.asm
 
@@ -422,12 +432,12 @@ INCLUDE loadtileset.asm
 ; Parameters: $00-$01 Pointer to structure... ?
 ; Affects: A, X, Y, $02, $03, $04, $05, $06, $07, $08, $09
 API_ENTRYPOINT $ec22
-unk_EC22:
-	RTS
+UploadObject:
+	JMP UploadObjectImpl
 
 API_ENTRYPOINT $ee17
 StartMotor:
-	RTS
+	JMP StartMotorImpl
 
 ; private functions
 
@@ -474,6 +484,7 @@ PreventPalettePpuAddr:
 	RTS
 
 INCLUDE reset.asm
+INCLUDE diskio_private.asm
 
 ; the hard-coded interrupt vectors at the end of ROM
 API_ENTRYPOINT $fffa
