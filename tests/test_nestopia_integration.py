@@ -61,6 +61,7 @@ class NestopiaIntegrationTests(unittest.TestCase):
 
         self.assertIn("nix build .#nesertGolfingFds", readme)
         self.assertIn("nix run .#smokeTestNesertGolfingFds", readme)
+        self.assertIn("NESTOPIA_SMOKE_FRAMES", readme)
         self.assertIn("third_party/nesertgolfing", readme)
 
     def test_smoke_test_timeout_does_not_require_closing_gui_window(self):
@@ -73,6 +74,14 @@ class NestopiaIntegrationTests(unittest.TestCase):
         self.assertIn("NESTOPIA_QUIT_AFTER_FRAMES", flake)
         self.assertTrue(patch.exists())
         self.assertIn("NESTOPIA_STATE", patch.read_text())
+
+    def test_smoke_test_defaults_to_timeout_window_instead_of_frame_exit(self):
+        flake = (ROOT / "flake.nix").read_text()
+
+        self.assertIn('smoke_frames="\'\'${NESTOPIA_SMOKE_FRAMES:-}"', flake)
+        self.assertIn('echo "Frames: \'\'${smoke_frames:-disabled}"', flake)
+        self.assertIn('if [[ -n "$smoke_frames" ]]; then', flake)
+        self.assertIn('NESTOPIA_QUIT_AFTER_FRAMES="$smoke_frames"', flake)
 
 
 if __name__ == "__main__":

@@ -315,7 +315,7 @@
             fi
 
             smoke_seconds="''${NESTOPIA_SMOKE_SECONDS:-8}"
-            smoke_frames="''${NESTOPIA_SMOKE_FRAMES:-10}"
+            smoke_frames="''${NESTOPIA_SMOKE_FRAMES:-}"
             rom_path="${nesertGolfingFds}/share/nesertgolfing/dgolf.fds"
             bios_path="${nestopiaWithFreeDiskSysRom}/share/nestopia/bios/disksys.rom"
             log_file="$(mktemp)"
@@ -325,12 +325,17 @@
             echo "ROM: $rom_path"
             echo "BIOS: $bios_path"
             echo "Timeout: $smoke_seconds s"
-            echo "Frames: $smoke_frames"
+            echo "Frames: ''${smoke_frames:-disabled}"
 
             set +e
-            timeout --kill-after=2s "$smoke_seconds"s \
-              env NESTOPIA_QUIT_AFTER_FRAMES="$smoke_frames" \
-              ${nestopiaWithFreeDiskSysRom}/bin/nestopia "$rom_path" >"$log_file" 2>&1
+            if [[ -n "$smoke_frames" ]]; then
+              timeout --kill-after=2s "$smoke_seconds"s \
+                env NESTOPIA_QUIT_AFTER_FRAMES="$smoke_frames" \
+                ${nestopiaWithFreeDiskSysRom}/bin/nestopia "$rom_path" >"$log_file" 2>&1
+            else
+              timeout --kill-after=2s "$smoke_seconds"s \
+                ${nestopiaWithFreeDiskSysRom}/bin/nestopia "$rom_path" >"$log_file" 2>&1
+            fi
             run_rc=$?
             set -e
 

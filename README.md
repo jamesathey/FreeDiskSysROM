@@ -203,11 +203,19 @@ For local iteration, the equivalent command is:
 nix run path:$PWD#smokeTestNesertGolfingFds
 ```
 
-By default the smoke test keeps Nestopia attached for 8 seconds. Override that
-window with `NESTOPIA_SMOKE_SECONDS`, for example:
+By default the smoke test leaves Nestopia running until the timeout kills it
+after 8 seconds. Override that window with `NESTOPIA_SMOKE_SECONDS`, for
+example:
 
 ```sh
 NESTOPIA_SMOKE_SECONDS=12 nix run .#smokeTestNesertGolfingFds
+```
+
+If you want the older frame-limited behavior for quick debugging, set
+`NESTOPIA_SMOKE_FRAMES` explicitly:
+
+```sh
+NESTOPIA_SMOKE_FRAMES=10 nix run .#smokeTestNesertGolfingFds
 ```
 
 # Contributing
