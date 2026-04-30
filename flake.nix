@@ -68,13 +68,13 @@
 
             buildPhase = ''
               runHook preBuild
-              asm6f freedisksys.asm
+              ( cd src && asm6f freedisksys.asm )
               runHook postBuild
             '';
 
             installPhase = ''
               runHook preInstall
-              install -Dm644 freedisksys.bin "$out/share/freedisksysrom/freedisksys.bin"
+              install -Dm644 src/freedisksys.bin "$out/share/freedisksysrom/freedisksys.bin"
               runHook postInstall
             '';
           };
@@ -96,7 +96,7 @@
 
             shellHook = ''
               echo "FreeDiskSysROM dev shell"
-              echo "Build ROM: asm6f freedisksys.asm"
+              echo "Build ROM: (cd src && asm6f freedisksys.asm)"
               echo "API report: ./apireport.py"
             '';
           };

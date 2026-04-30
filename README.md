@@ -93,7 +93,10 @@ Modern hardware clones of the FDS RAM Adapter or FPGA re-implementations of the 
 
 To build, use [asm6f](https://github.com/freem/asm6f).
 
-```asm6f freedisksys.asm```
+```sh
+cd src
+asm6f freedisksys.asm
+```
 
 The `-l` flag is very useful for development - it shows the addresses assigned
 to each instruction, so you can easily see how much room remains for a given
