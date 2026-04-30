@@ -431,6 +431,32 @@ class CpuRoutineTests(unittest.TestCase):
         ppudata_writes = [value for address, value in memory.writes if address == 0x2007]
         self.assertEqual(ppudata_writes[-3:], [0x11, 0x22, 0x33])
 
+    def test_vram_struct_write_copy_structure_crosses_256_byte_boundary(self):
+        memory = TracingMemory([0x2007])
+        program = [
+            0x20,
+            self.labels["VRAMStructWrite"] & 0xFF,
+            self.labels["VRAMStructWrite"] >> 8,
+            0x00,
+            0x04,
+            0xEA,
+        ]
+
+        def setup(_, memory):
+            memory[0x9000:0x9000 + len(program)] = program
+            offset = 0x0400
+            for _ in range(3):
+                memory[offset:offset + 64] = [0x20, 0x00, 61] + [0x10] * 61
+                offset += 64
+            memory[offset:offset + 61] = [0x20, 0x00, 58] + [0x20] * 58
+            offset += 61
+            self.assertEqual(offset, 0x04FD)
+            memory[0x04FD:0x0504] = [0x20, 0x02, 0x03, 0x11, 0x22, 0x33, 0xFF]
+
+        run_program_with_memory(self.rom, 0x9000, 0x9100, memory, setup, max_steps=30000)
+        ppudata_writes = [value for address, value in memory.writes if address == 0x2007]
+        self.assertEqual(ppudata_writes[-3:], [0x11, 0x22, 0x33])
+
     def test_vram_struct_write_terminator_in_substructure_restores_call_stack(self):
         memory = TracingMemory([0x2007])
         program = [

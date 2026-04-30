@@ -26,17 +26,23 @@ VRAMStructWriteImpl:
 	JMP @done
 @opcode:
 	CMP #$4C    ; "call" opcode
-	BEQ @call
+	BEQ @jumpCall
 	CMP #$60    ; "return" opcode
-	BEQ @return
+	BEQ @jumpReturn
 	STA $03     ; save the high byte of the address (little endian)
 	STA PPUADDR ; set the high byte of the initial address
 	INY
+	BNE @readLowAddr
+	INC $01
+@readLowAddr:
 
 	LDA ($00),Y ; load low byte of destination PPU address
 	STA $02     ; save the low byte of the address (little endian)
 	STA PPUADDR ; set the low byte of the initial address
 	INY
+	BNE @readLength
+	INC $01
+@readLength:
 
 	LDA ($00),Y ; load buffer length and flags from third byte
 	TAX
@@ -46,6 +52,9 @@ VRAMStructWriteImpl:
 @savelength:
 	STA $04     ; save the length so we can check later for PPUADDR in the palette
 	INY
+	BNE @setMode
+	INC $01
+@setMode:
 	TXA
 	BMI @incr32 ; if bit 7 set, increment mode is 32
 	LDA ZP_PPUCTRL
@@ -66,6 +75,8 @@ VRAMStructWriteImpl:
 	LDX $04
 	LDA ($00),Y
 	INY
+	BNE @fillloop
+	INC $01
 @fillloop:
 	STA PPUDATA
 	DEX
@@ -78,15 +89,30 @@ VRAMStructWriteImpl:
 	LDA ($00),Y
 	STA PPUDATA
 	INY
+	BNE @copyContinue
+	INC $01
+@copyContinue:
 	DEX
 	BNE @copyloop
 	BEQ @structure ; this structure is done, so move onto the next one
 
+@jumpCall:
+	JMP @call
+
+@jumpReturn:
+	JMP @return
+
 @call:
 	INY
+	BNE @readCallLow
+	INC $01
+@readCallLow:
 	LDA ($00),Y ; get low address byte of substructure
 	TAX ; hold onto that low byte
 	INY
+	BNE @readCallHigh
+	INC $01
+@readCallHigh:
 	LDA ($00),Y ; get high address byte of substructure
 	STA $02 ; temporarily save the high address byte of the substructure
 	INY
