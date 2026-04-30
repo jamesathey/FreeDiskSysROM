@@ -72,11 +72,6 @@ RESET:
     LDA #$C0
     STA NMI_ACTION
 
-    ; ready, now we can turn on NMIs
-    LDA #$80
-    STA ZP_PPUCTRL
-    STA PPUCTRL
-
     ; prepare the VRAM buffer
     LDA #$7D ; initial write buffer found at $302-$37F
     STA $300
@@ -109,6 +104,12 @@ RESET:
     STA RESET_ACTION_2
 
 @gameReset:
+    ; Keep NMIs disabled while boot files install the game's vectors at
+    ; $DFF6-$DFFF. Some boot loaders deliberately enable NMI by loading a byte
+    ; into PPUCTRL after those vectors are in place.
+    LDA #$80
+    STA ZP_PPUCTRL
+    STA PPUCTRL
     CLI
     JMP (DISK_RESET_VEC)
 
