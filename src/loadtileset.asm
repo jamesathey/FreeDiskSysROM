@@ -100,9 +100,10 @@ Write8XOR:
 ; Affects: A, X, Y, $00, $01, $02, $03, $04, $05, $06
 API_ENTRYPOINT $ebaf
 LoadTileset:
-    TOP PPUSTATUS ; clear PPU address latch
-    STY PPUADDR   ; set high byte of PPU address
     STA $02       ; store flags until we need them
+    LDA PPUSTATUS ; clear PPU address latch
+    STY PPUADDR   ; set high byte of PPU address
+    LDA $02
     AND #$F0
     STA PPUADDR   ; set low byte of VRAM address
     STX $03       ; store length
@@ -121,43 +122,51 @@ LoadTileset:
 @fillClear:
     STA $04        ; save fill byte
 
-    LSR $02        ; shift the transfer direction into the carry flag and keep it there
+    LSR $02        ; shift the transfer direction into the carry flag
     BCC @writeMode
     LDA PPUDATA    ; read and throw away a byte, to prime the PPU read buffer
 @writeMode:
     LDA #%00000011 ; mask the lowest two bits, where the mode has been shifted to
     AND $02
     BEQ @mode0
+    PHP            ; mode selection uses carry, so preserve the direction
     CMP #2
     BEQ @mode2 ; if (mode == 2)
     BCC @mode1 ; if (mode < 2)
 
 @mode3:
+    PLP
+@mode3loop:
     JSR Write8XOR
     LDY #0         ; Read the same data
     JSR Copy8
     JSR AdvanceTileBy8
-    BNE @mode3
+    BNE @mode3loop
     RTS
 
 @mode0:
+@mode0loop:
     JSR Copy8
     JSR Copy8
     LDA #16
     JSR AdvanceTileByA
-    BNE @mode0
+    BNE @mode0loop
     RTS
 
 @mode1:
+    PLP
+@mode1loop:
     JSR Copy8
     JSR Fill8
     JSR AdvanceTileBy8
-    BNE @mode1
+    BNE @mode1loop
     RTS
 
 @mode2:
+    PLP
+@mode2loop:
     JSR Fill8
     JSR Copy8
     JSR AdvanceTileBy8
-    BNE @mode2
+    BNE @mode2loop
 	RTS

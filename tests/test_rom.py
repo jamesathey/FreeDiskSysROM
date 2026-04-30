@@ -515,6 +515,73 @@ class CpuRoutineTests(unittest.TestCase):
         self.assertEqual(ppudata_writes, [0x44])
         self.assertEqual(mpu.sp, 0xFF)
 
+    def test_load_tileset_mode2_write_preserves_transfer_direction(self):
+        memory = TracingMemory([0x2007])
+        program = [
+            0xA9, 0x08,        # mode 2, write, fill bit clear
+            0xA0, 0x00,        # high VRAM address
+            0xA2, 0x01,        # one tile
+            0x20,
+            self.labels["LoadTileset"] & 0xFF,
+            self.labels["LoadTileset"] >> 8,
+            0x00,
+            0x04,
+            0x4C, 0x00, 0x91,
+        ]
+        data = [0x81, 0x42, 0x24, 0x18, 0x18, 0x24, 0x42, 0x81]
+
+        def setup(_, memory):
+            memory[0x9000:0x9000 + len(program)] = program
+            memory[0x0400:0x0408] = data
+
+        run_program_with_memory(self.rom, 0x9000, 0x9100, memory, setup)
+        ppudata_writes = [value for address, value in memory.writes if address == 0x2007]
+        self.assertEqual(ppudata_writes, [0x00] * 8 + data)
+
+    def test_load_tileset_mode3_write_preserves_transfer_direction(self):
+        memory = TracingMemory([0x2007])
+        program = [
+            0xA9, 0x0C,        # mode 3, write, fill bit clear
+            0xA0, 0x00,
+            0xA2, 0x01,
+            0x20,
+            self.labels["LoadTileset"] & 0xFF,
+            self.labels["LoadTileset"] >> 8,
+            0x00,
+            0x04,
+            0x4C, 0x00, 0x91,
+        ]
+        data = [0x18, 0x3C, 0x7E, 0xFF, 0xFF, 0x7E, 0x3C, 0x18]
+
+        def setup(_, memory):
+            memory[0x9000:0x9000 + len(program)] = program
+            memory[0x0400:0x0408] = data
+
+        run_program_with_memory(self.rom, 0x9000, 0x9100, memory, setup)
+        ppudata_writes = [value for address, value in memory.writes if address == 0x2007]
+        self.assertEqual(ppudata_writes, data + data)
+
+    def test_vram_fill_nametable_with_zero_attribute_does_not_fill_pattern_table(self):
+        memory = TracingMemory([0x2007])
+        program = [
+            0xA9, 0x24,        # nametable at $2400
+            0xA2, 0xF4,        # nametable fill byte
+            0xA0, 0x00,        # attribute fill byte
+            0x20,
+            self.labels["VRAMFill"] & 0xFF,
+            self.labels["VRAMFill"] >> 8,
+            0x4C, 0x00, 0x91,
+        ]
+
+        def setup(_, memory):
+            memory[0x9000:0x9000 + len(program)] = program
+
+        run_program_with_memory(self.rom, 0x9000, 0x9100, memory, setup, max_steps=20000)
+        ppudata_writes = [value for address, value in memory.writes if address == 0x2007]
+        self.assertEqual(len(ppudata_writes), 1024)
+        self.assertEqual(ppudata_writes[:960], [0xF4] * 960)
+        self.assertEqual(ppudata_writes[960:], [0x00] * 64)
+
     def test_xfer_byte_read_accepts_low_transfer_status_bit(self):
         def setup(_, memory):
             memory[0x00FA] = 0x04
