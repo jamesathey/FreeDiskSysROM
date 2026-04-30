@@ -111,6 +111,65 @@ The `-l` flag is very useful for development - it shows the addresses assigned
 to each instruction, so you can easily see how much room remains for a given
 subroutine.
 
+## Nestopia on macOS
+
+This repository vendors [Nestopia](https://github.com/0ldsk00l/nestopia) as a
+git submodule under `third_party/nestopia`, pinned to the upstream `1.53.2`
+release commit. The Nix packaging builds Nestopia against `fltk_1_4` on macOS
+and bundles `freedisksys.bin` as `disksys.rom` for FDS loading.
+
+Upstream Nestopia does not hard-reject unknown FDS BIOS hashes. Its core only
+logs that the BIOS is unknown. The local Nix build keeps that permissive
+behavior, rewrites the log message to reflect that custom BIOSes are expected,
+and patches the FLTK frontend to honor `NESTOPIA_FDS_BIOS` and
+`NESTOPIA_FDS_BIOS_DIR` before falling back to the default `disksys.rom`
+location.
+
+Initialize the vendored emulator source first:
+
+```sh
+git submodule update --init --recursive
+```
+
+Build the bundled macOS-ready Nestopia package:
+
+```sh
+nix build .#nestopiaWithFreeDiskSysRom
+./result/bin/nestopia /path/to/game.fds
+```
+
+If you are iterating on local uncommitted changes, use the working tree path
+form so Nix evaluates the current checkout directly:
+
+```sh
+nix build path:$PWD#nestopiaWithFreeDiskSysRom
+./result/bin/nestopia /path/to/game.fds
+```
+
+Verify that the wrapped Nestopia binary exposes the bundled FreeDiskSysROM BIOS:
+
+```sh
+nix run .#verifyNestopiaFdsBios
+```
+
+For worktree-local validation during development, the equivalent command is:
+
+```sh
+nix run path:$PWD#verifyNestopiaFdsBios
+```
+
+For ROM-by-ROM debugging, use the dedicated runner so the bundled BIOS path is
+fixed and the terminal stays attached to Nestopia's logs:
+
+```sh
+nix run .#debugNestopiaFdsRom -- /absolute/path/to/game.fds
+```
+
+On `CPU Jammed`, the patched Nestopia build prints the jam site to the terminal
+as `Cpu: Jammed at PC=$xxxx opcode=$yy`. That gives you the first address to
+map back either to the assembled BIOS listing (`src/freedisksys.lst`) or to the
+loaded game's own code.
+
 # Contributing
 
 Rules:
