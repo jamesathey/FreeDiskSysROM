@@ -1150,6 +1150,10 @@ FetchTwoDirectPointers:
 	RTS
 
 PrepareDiskRead:
+	LDA ZP_FDSCTRL
+	AND #%00111110
+	STA ZP_FDSCTRL
+	STA FDSCTRL
 	JSR StartMotorImpl
 	JSR WaitForDriveReadyImpl
 	RTS

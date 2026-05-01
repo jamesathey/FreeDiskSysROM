@@ -236,12 +236,25 @@ class RetryDiskReadMemory(DiskReadMemory):
     def __setitem__(self, key, value):
         super().__setitem__(key, value)
         if not isinstance(key, slice) and key == 0x4025:
-            if value & 0x02:
+            if (value & 0x03) == 0x03:
                 self.stopped = True
-            elif self.stopped and self.stream_index + 1 < len(self.streams):
+            elif self.stopped and (value & 0x01) and not (value & 0x02) and self.stream_index + 1 < len(self.streams):
                 self.stream_index += 1
                 self.stream = list(self.streams[self.stream_index])
                 self.stopped = False
+
+
+class MotorRestartDiskReadMemory(DiskReadMemory):
+    def __init__(self, reset_stream, current_stream, trace_addresses=()):
+        super().__init__(current_stream, trace_addresses)
+        self.reset_stream = list(reset_stream)
+        self.motor_off_writes = []
+
+    def __setitem__(self, key, value):
+        super().__setitem__(key, value)
+        if not isinstance(key, slice) and key == 0x4025 and not (value & 0x01):
+            self.motor_off_writes.append(value)
+            self.stream = list(self.reset_stream)
 
 
 def run_program_with_memory(rom, pc, sentinel, memory, setup, max_steps=10000):
@@ -905,6 +918,43 @@ class CpuRoutineTests(unittest.TestCase):
         self.assertEqual(mpu.y, 0x01)
         self.assertEqual(memory[0x6000], 0xA5)
         self.assertEqual(memory.stream_index, 1)
+
+    def test_load_files_restarts_motor_before_reading_header(self):
+        disk_id = [0x01, 0x54, 0x53, 0x54, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00]
+        signature = [0x2A, 0x4E, 0x49, 0x4E, 0x54, 0x45, 0x4E, 0x44, 0x4F, 0x2D, 0x48, 0x56, 0x43, 0x2A]
+        file_id = 0x03
+        valid_stream = (
+            [0x00, 0x80, 0x01] + signature + disk_id + [file_id] + [0x00] * 30 + [0x91, 0x88] +
+            [0x02, 0x01, 0x91, 0x88] +
+            [0x03, 0x00, file_id] + [0x00] * 8 + [0x00, 0x60, 0x01, 0x00, 0x00] + [0x91, 0x88] +
+            [0x04, 0xA5, 0x91, 0x88]
+        )
+        stale_mid_disk_stream = [0x03, 0x00, file_id, 0x91, 0x88]
+        memory = MotorRestartDiskReadMemory(valid_stream, stale_mid_disk_stream)
+        program = [
+            0x20,
+            self.labels["LoadFiles"] & 0xFF,
+            self.labels["LoadFiles"] >> 8,
+            0x00,
+            0x04,
+            0x20,
+            0x04,
+            0x4C, 0x00, 0x91,
+        ]
+
+        def setup(_, memory):
+            memory[0x9000:0x9000 + len(program)] = program
+            memory[0x00FA] = 0xAD
+            memory[0x0400:0x040A] = disk_id
+            memory[0x0420:0x0422] = [file_id, 0xFF]
+            memory[0x4032] = 0x00
+            memory[0x4033] = 0x80
+
+        mpu, memory = run_program_with_memory(self.rom, 0x9000, 0x9100, memory, setup, max_steps=50000)
+        self.assertEqual(mpu.a, 0x00)
+        self.assertEqual(memory[0x6000], 0xA5)
+        self.assertTrue(memory.motor_off_writes)
+        self.assertEqual(memory.motor_off_writes[0] & 0xC1, 0x00)
 
     def test_load_files_reports_missing_id_even_when_loaded_count_matches(self):
         disk_id = [0x01, 0x54, 0x53, 0x54, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00]
