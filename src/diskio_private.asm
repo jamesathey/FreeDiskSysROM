@@ -9,6 +9,29 @@ DiskIdErrors:
 	DB WRONG_GAME_VER,WRONG_SIDE_NUM,WRONG_DISK_NUM
 	DB WRONG_ADDL_DISK_ID1,WRONG_ADDL_DISK_ID2
 
+MACRO BEGIN_DISK_API
+	PHP
+	SEI
+	LDA IRQ_ACTION
+	PHA
+	LDA ZP_PPUCTRL
+	PHA
+	AND #%01111111
+	STA PPUCTRL
+	STA ZP_PPUCTRL
+ENDM
+
+MACRO RESTORE_DISK_API
+	PLA
+	STA $0F
+	PLA
+	STA IRQ_ACTION
+	LDA $0F
+	STA PPUCTRL
+	STA ZP_PPUCTRL
+	PLP
+ENDM
+
 GetHardCodedPointersImpl:
 	PHP
 	CMP #$FF
@@ -76,45 +99,115 @@ GetHardCodedPointersImpl:
 
 LoadFilesImpl:
 	JSR FetchTwoDirectPointers
+	BEGIN_DISK_API
+	LDX #20
+	LDA #0
+@pushLoadedMarks:
+	PHA
+	DEX
+	BNE @pushLoadedMarks
+	LDA #2
+	PHA
+	LDA $0A
+	PHA
+	LDA $0B
+	PHA
+	LDA $02
+	PHA
+	LDA $03
+	PHA
+@attempt:
+	TSX
+	LDA #0
+	STA $106,X
+	STA $107,X
+	STA $108,X
+	STA $109,X
+	STA $10A,X
+	STA $10B,X
+	STA $10C,X
+	STA $10D,X
+	STA $10E,X
+	STA $10F,X
+	STA $110,X
+	STA $111,X
+	STA $112,X
+	STA $113,X
+	STA $114,X
+	STA $115,X
+	STA $116,X
+	STA $117,X
+	STA $118,X
+	STA $119,X
+	LDA $104,X
+	STA $0A
+	LDA $103,X
+	STA $0B
+	LDA $102,X
+	STA $02
+	LDA $101,X
+	STA $03
+	JSR LoadFilesAttempt
+	BEQ LoadFilesFinish
+	TSX
+	DEC $105,X
+	BEQ LoadFilesFinish
+	PHA
+	JSR StopMotorImpl
+	PLA
+	JMP @attempt
+
+LoadFilesFinish:
+	STA $0C
+	JSR StopMotorImpl
+	TSX
+	TXA
+	CLC
+	ADC #25
+	TAX
+	TXS
+	RESTORE_DISK_API
+	LDY $0E
+	LDA $0C
+	RTS
+
+LoadFilesAttempt:
+	LDA #0
+	STA $0E
 	JSR PrepareDiskRead
-	BNE LoadFilesFinish
+	BNE @error
 	LDA $0A
 	STA $00
 	LDA $0B
 	STA $01
 	JSR CheckDiskHeaderImpl
-	BNE LoadFilesFinish
-	LDA #0
-	STA $0E
+	BNE @error
 	JSR GetNumFilesImpl
-	BNE LoadFilesFinish
+	BNE @error
 @loop:
 	LDA $06
-	BEQ @done
+	BEQ @verify
 	LDA #3
 	JSR CheckBlockTypeImpl
-	BNE LoadFilesFinish
+	BNE @error
 	JSR ReadFileHeaderImpl
-	BNE LoadFilesFinish
-	JSR FileMatchTestImpl
+	BNE @error
+	JSR FileMatchLoadImpl
 	LDA #4
 	JSR CheckBlockTypeImpl
-	BNE LoadFilesFinish
+	BNE @error
 	JSR LoadDataImpl
-	BNE LoadFilesFinish
+	BNE @error
 	DEC $06
 	BNE @loop
-@done:
+@verify:
 	JSR VerifyAllRequestedFilesLoaded
-LoadFilesFinish:
-	PHA
-	JSR StopMotorImpl
-	LDY $0E
-	PLA
+@error:
 	RTS
 
 AppendFileImpl:
 	JSR FetchTwoDirectPointers
+	BEGIN_DISK_API
 	JSR PrepareDiskRead
 	BEQ @driveReady
 	JMP WriteFinish
@@ -146,11 +239,13 @@ WriteFileImpl:
 	ADC #1
 	STA $0E
 	JSR FetchTwoDirectPointers
+	BEGIN_DISK_API
 	JMP WriteFileSavedPointers
 
 CheckFileCountImpl:
 	STA $0C
 	JSR FetchDirectPtr
+	BEGIN_DISK_API
 	LDA $00
 	STA $0A
 	LDA $01
@@ -170,6 +265,7 @@ CheckFileCountImpl:
 AdjustFileCountImpl:
 	STA $0C
 	JSR FetchDirectPtr
+	BEGIN_DISK_API
 	LDA $00
 	STA $0A
 	LDA $01
@@ -195,6 +291,7 @@ SetFileCount1Impl:
 SetFileCountImpl:
 	STA $0C
 	JSR FetchDirectPtr
+	BEGIN_DISK_API
 	LDA $00
 	STA $0A
 	LDA $01
@@ -218,6 +315,7 @@ SetSavedDiskFileCount:
 
 GetDiskInfoImpl:
 	JSR FetchDirectPtr
+	BEGIN_DISK_API
 	LDA $00
 	STA $0A
 	LDA $01
@@ -307,9 +405,10 @@ GetDiskInfoImpl:
 	JSR StoreInfoByte
 	LDA #OK
 GetDiskInfoFinish:
-	PHA
+	STA $0C
 	JSR StopMotorImpl
-	PLA
+	RESTORE_DISK_API
+	LDA $0C
 	RTS
 
 CheckDiskHeaderImpl:
@@ -392,29 +491,87 @@ FileMatchTestImpl:
 @done:
 	RTS
 
+FileMatchLoadImpl:
+	LDA #$FF
+	STA $09
+	LDY #0
+	LDA ($02),Y
+	CMP #$FF
+	BEQ @bootList
+	LDX #20
+@list:
+	CMP #$FF
+	BEQ @done
+	CMP $07
+	BEQ @match
+	INY
+	DEX
+	BEQ @done
+	LDA ($02),Y
+	JMP @list
+@bootList:
+	LDA $07
+	CMP $08
+	BEQ @bootMatch
+	BCC @bootMatch
+	RTS
+@bootMatch:
+	LDA #0
+	STA $09
+	INC $0E
+	RTS
+@match:
+	LDA #0
+	STA $09
+	INC $0E
+	TSX
+	STX $0F
+	LDY #0
+@mark:
+	LDA ($02),Y
+	CMP #$FF
+	BEQ @done
+	CMP $07
+	BNE @nextMark
+	TYA
+	CLC
+	ADC $0F
+	TAX
+	LDA #1
+	STA $10A,X
+@nextMark:
+	INY
+	CPY #20
+	BNE @mark
+@done:
+	RTS
+
 VerifyAllRequestedFilesLoaded:
 	LDY #0
 	LDA ($02),Y
 	CMP #$FF
 	BEQ @ok
-	LDX #0
-@count:
-	INX
-	INY
-	CPX #20
-	BEQ @compare
+	TSX
+	STX $0F
+	LDY #0
+@verify:
 	LDA ($02),Y
 	CMP #$FF
-	BNE @count
-@compare:
-	TXA
-	CMP $0E
 	BEQ @ok
-	BCC @ok
-	LDA #FILE_NOT_FOUND
-	RTS
+	TYA
+	CLC
+	ADC $0F
+	TAX
+	LDA $10A,X
+	BEQ @missing
+	INY
+	CPY #20
+	BNE @verify
 @ok:
 	LDA #OK
+	RTS
+@missing:
+	LDA #FILE_NOT_FOUND
 	RTS
 
 SkipFilesImpl:
@@ -463,6 +620,11 @@ ReadDataImpl:
 	JMP EndOfBlockReadImpl
 
 ReadDataToVram:
+	LDA ZP_PPUCTRL
+	PHA
+	AND #%11111011
+	STA PPUCTRL
+	STA ZP_PPUCTRL
 	LDA PPUSTATUS
 	LDA $0B
 	STA PPUADDR
@@ -476,6 +638,9 @@ ReadDataToVram:
 	JSR DecFileSize
 	JMP @loop
 @done:
+	PLA
+	STA PPUCTRL
+	STA ZP_PPUCTRL
 	JMP EndOfBlockReadImpl
 
 SaveDataImpl:
@@ -495,6 +660,11 @@ SaveDataImpl:
 	LDA ($02),Y
 	STA $0D
 	BEQ @ram
+	LDA ZP_PPUCTRL
+	PHA
+	AND #%11111011
+	STA PPUCTRL
+	STA ZP_PPUCTRL
 	LDA PPUSTATUS
 	LDA $0B
 	STA PPUADDR
@@ -503,11 +673,16 @@ SaveDataImpl:
 	LDA PPUDATA
 @vramLoop:
 	JSR FileSizeRemaining
-	BEQ @done
+	BEQ @vramDone
 	LDA PPUDATA
 	JSR XferByteImpl
 	JSR DecFileSize
 	JMP @vramLoop
+@vramDone:
+	PLA
+	STA PPUCTRL
+	STA ZP_PPUCTRL
+	JMP @done
 @ram:
 	JSR FileSizeRemaining
 	BEQ @done
@@ -541,7 +716,7 @@ WaitForDriveReadyImpl:
 StopMotorImpl:
 	LDA ZP_FDSCTRL
 	ORA #%00100010
-	AND #%10111111
+	AND #%00111111
 	STA ZP_FDSCTRL
 	STA FDSCTRL
 	RTS
@@ -644,6 +819,8 @@ XferDoneImpl:
 	RTS
 
 XferByteImpl:
+	PHP
+	SEI
 	PHA
 	LDA ZP_FDSCTRL
 	AND #%00000100
@@ -654,6 +831,8 @@ XferByteImpl:
 	AND #%10000010
 	BEQ @readWait
 	LDA READDATA
+	PLP
+	ORA #0
 	RTS
 @write:
 @writeWait:
@@ -662,6 +841,8 @@ XferByteImpl:
 	BEQ @writeWait
 	PLA
 	STA WRITEDATA
+	PLP
+	ORA #0
 	RTS
 
 ReadKeyboardImpl:
@@ -1022,9 +1203,10 @@ WriteFileSavedPointers:
 	JSR WriteBlockTypeImpl
 	JSR SaveDataImpl
 WriteFinish:
-	PHA
+	STA $0C
 	JSR StopMotorImpl
-	PLA
+	RESTORE_DISK_API
+	LDA $0C
 	RTS
 
 ReadAndVerifySignature:
