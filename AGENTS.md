@@ -14,5 +14,8 @@
   original Famicom Disk System BIOS binary or derivative binary artifact.
 - Do not copy code, data, graphics, music, animation, or byte sequences from
   proprietary BIOS images or disassemblies.
+- Keep byte sequences in tests synthetic; do not add sequences copied from,
+  diffed against, traced from, or otherwise derived from original/proprietary
+  FDS BIOS binaries or disassemblies.
 - Keep changes narrowly scoped and document any compatibility assumption that
   comes from interpretation rather than direct source evidence.

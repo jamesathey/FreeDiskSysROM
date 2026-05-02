@@ -13,6 +13,10 @@ ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
 ASM6F = os.environ.get("ASM6F", "asm6f")
 
+# Clean-room note: keep byte sequences in this file synthetic. Do not add
+# sequences copied from, diffed against, traced from, or otherwise derived from
+# original/proprietary FDS BIOS binaries or disassemblies.
+
 PUBLIC_API = {
     "Delay131": 0xE149,
     "Delayms": 0xE153,
