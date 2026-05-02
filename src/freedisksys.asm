@@ -448,6 +448,35 @@ StartMotor:
 INCLUDE vramstructwrite_impl.asm
 INCLUDE loadtileset_impl.asm
 
+RestorePpuStateAfterVram:
+	LDA $0F
+	STA ZP_PPUCTRL
+@waitForVblank:
+	LDA PPUSTATUS ; wait for a safe point and reset PPU's "w" register to 0
+	BPL @waitForVblank
+	LDA ZP_PPUSCROLL1
+	STA PPUSCROLL
+	LDA ZP_PPUSCROLL2
+	STA PPUSCROLL
+	LDA $0F
+	STA PPUCTRL
+	LDA $0D
+	STA ZP_PPUMASK
+	STA PPUMASK
+	RTS
+
+RestorePpuScrollAndCtrlAfterVram:
+	LDA $0F
+	STA ZP_PPUCTRL
+	LDA PPUSTATUS ; reset PPU's "w" register to 0
+	LDA ZP_PPUSCROLL1
+	STA PPUSCROLL
+	LDA ZP_PPUSCROLL2
+	STA PPUSCROLL
+	LDA $0F
+	STA PPUCTRL
+	RTS
+
 ; Checks whether the little-endian address provided in ($02) plus the offset in
 ; $04 is in the range $3Fxx (or one of its mirrors). Checks the current PPU
 ; increment mode to do the correct arithmetic. If the current PPU address is in

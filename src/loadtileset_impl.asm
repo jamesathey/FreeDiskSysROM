@@ -97,9 +97,8 @@ LoadTilesetImpl:
     BNE @mode2loop
 @done:
     PLA
-    STA ZP_PPUMASK
-    STA PPUMASK
+    STA $0D
     PLA
-    STA ZP_PPUCTRL
-    STA PPUCTRL
+    STA $0F
+    JSR RestorePpuStateAfterVram
     RTS

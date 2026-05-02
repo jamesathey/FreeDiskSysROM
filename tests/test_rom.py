@@ -195,6 +195,27 @@ class DiskReadMemory(TracingMemory):
         return super().__getitem__(key)
 
 
+class PpuStatusTraceDiskReadMemory(DiskReadMemory):
+    def __init__(self, stream, trace_addresses=(), ppu_status_values=()):
+        super().__init__(stream, trace_addresses)
+        self.events = []
+        self.ppu_status_values = list(ppu_status_values)
+
+    def __getitem__(self, key):
+        if not isinstance(key, slice) and key == 0x2002:
+            value = self.ppu_status_values.pop(0) if self.ppu_status_values else 0x80
+            self.events.append(("read", key, value))
+            return value
+        return super().__getitem__(key)
+
+    def __setitem__(self, key, value):
+        if not isinstance(key, slice):
+            value &= 0xFF
+            if key in self.trace_addresses:
+                self.events.append(("write", key, value))
+        super().__setitem__(key, value)
+
+
 class JoypadMemory(list):
     SERIAL_BUTTONS = {
         "A": 0x01,
@@ -905,6 +926,7 @@ class CpuRoutineTests(unittest.TestCase):
         def setup(_, memory):
             memory[0x9000:0x9000 + len(program)] = program
             memory[0x0400:0x0408] = data
+            memory[0x2002] = 0x80
 
         run_program_with_memory(self.rom, 0x9000, 0x9100, memory, setup)
         ppudata_writes = [value for address, value in memory.writes if address == 0x2007]
@@ -928,13 +950,14 @@ class CpuRoutineTests(unittest.TestCase):
         def setup(_, memory):
             memory[0x9000:0x9000 + len(program)] = program
             memory[0x0400:0x0408] = data
+            memory[0x2002] = 0x80
 
         run_program_with_memory(self.rom, 0x9000, 0x9100, memory, setup)
         ppudata_writes = [value for address, value in memory.writes if address == 0x2007]
         self.assertEqual(ppudata_writes, data + data)
 
     def test_load_tileset_disables_rendering_and_preserves_ppu_state(self):
-        memory = TracingMemory([0x2000, 0x2001, 0x2007])
+        memory = TracingMemory([0x2000, 0x2001, 0x2005, 0x2007])
         program = [
             0xA9, 0x00,        # mode 0, write, fill bit clear
             0xA0, 0x00,
@@ -955,6 +978,9 @@ class CpuRoutineTests(unittest.TestCase):
             memory[0x2000] = 0xB4
             memory[0x00FE] = 0x1E
             memory[0x2001] = 0x1E
+            memory[0x00FD] = 0x34
+            memory[0x00FC] = 0x56
+            memory[0x2002] = 0x80
             memory.writes.clear()
 
         run_program_with_memory(self.rom, 0x9000, 0x9100, memory, setup)
@@ -964,6 +990,12 @@ class CpuRoutineTests(unittest.TestCase):
         self.assertEqual(memory[0x2001], 0x1E)
         self.assertIn((0x2000, 0x30), memory.writes)
         self.assertIn((0x2001, 0x06), memory.writes)
+        self.assertEqual(memory.writes[-4:], [
+            (0x2005, 0x34),
+            (0x2005, 0x56),
+            (0x2000, 0xB4),
+            (0x2001, 0x1E),
+        ])
         ppudata_writes = [value for address, value in memory.writes if address == 0x2007]
         self.assertEqual(ppudata_writes, data)
 
@@ -1197,6 +1229,100 @@ class CpuRoutineTests(unittest.TestCase):
         self.assertTrue(memory.transfer_irq_write_nmi_flags)
         self.assertFalse(any(memory.transfer_irq_write_nmi_flags))
 
+    def test_load_files_keeps_rendering_enabled_during_ram_load(self):
+        disk_id = [0x01, 0x54, 0x53, 0x54, 0x20, 0x00, 0x01, 0x00, 0x00, 0x00]
+        signature = [0x2A, 0x4E, 0x49, 0x4E, 0x54, 0x45, 0x4E, 0x44, 0x4F, 0x2D, 0x48, 0x56, 0x43, 0x2A]
+        file_id = 0x07
+        stream = (
+            [0x00, 0x80, 0x01] + signature + disk_id + [file_id] + [0x00] * 30 + [0x91, 0x88] +
+            [0x02, 0x01, 0x91, 0x88] +
+            [0x03, 0x00, file_id] + [0x00] * 8 + [0x00, 0x60, 0x02, 0x00, 0x00] + [0x91, 0x88] +
+            [0x04, 0x11, 0x22, 0x91, 0x88]
+        )
+        memory = InterruptGuardDiskReadMemory(stream, trace_addresses=[0x2000, 0x2001, 0x2005, 0x2007])
+        program = [
+            0x20,
+            self.labels["LoadFiles"] & 0xFF,
+            self.labels["LoadFiles"] >> 8,
+            0x00,
+            0x04,
+            0x20,
+            0x04,
+            0x4C, 0x00, 0x91,
+        ]
+
+        def setup(_, memory):
+            memory[0x9000:0x9000 + len(program)] = program
+            memory[0x00FA] = 0x2E
+            memory[0x00FF] = 0xB4
+            memory[0x2000] = 0xB4
+            memory[0x00FE] = 0x1E
+            memory[0x2001] = 0x1E
+            memory[0x00FD] = 0x34
+            memory[0x00FC] = 0x56
+            memory[0x2002] = 0x80
+            memory[0x0400:0x040A] = disk_id
+            memory[0x0420:0x0422] = [file_id, 0xFF]
+            memory[0x4032] = 0x00
+            memory[0x4033] = 0x80
+            memory.writes.clear()
+
+        mpu, memory = run_program_with_memory(self.rom, 0x9000, 0x9100, memory, setup, max_steps=50000)
+        self.assertEqual(mpu.a, 0x00)
+        self.assertEqual(mpu.y, 0x01)
+        self.assertEqual(memory[0x6000:0x6002], [0x11, 0x22])
+        self.assertNotIn((0x2001, 0x06), memory.writes)
+        self.assertNotIn((0x2001, 0x1E), memory.writes)
+
+    def test_load_files_keeps_rendering_disabled_after_vram_block(self):
+        disk_id = [0x01, 0x54, 0x53, 0x54, 0x20, 0x00, 0x01, 0x00, 0x00, 0x00]
+        signature = [0x2A, 0x4E, 0x49, 0x4E, 0x54, 0x45, 0x4E, 0x44, 0x4F, 0x2D, 0x48, 0x56, 0x43, 0x2A]
+        file_id = 0x07
+        stream = (
+            [0x00, 0x80, 0x01] + signature + disk_id + [file_id] + [0x00] * 30 + [0x91, 0x88] +
+            [0x02, 0x01, 0x91, 0x88] +
+            [0x03, 0x00, file_id] + [0x00] * 8 + [0x00, 0x20, 0x02, 0x00, 0x01] + [0x91, 0x88] +
+            [0x04, 0x11, 0x22, 0x91, 0x88]
+        )
+        memory = InterruptGuardDiskReadMemory(stream, trace_addresses=[0x2000, 0x2001, 0x2005, 0x2007])
+        program = [
+            0x20,
+            self.labels["LoadFiles"] & 0xFF,
+            self.labels["LoadFiles"] >> 8,
+            0x00,
+            0x04,
+            0x20,
+            0x04,
+            0x4C, 0x00, 0x91,
+        ]
+
+        def setup(_, memory):
+            memory[0x9000:0x9000 + len(program)] = program
+            memory[0x00FA] = 0x2E
+            memory[0x00FF] = 0xB4
+            memory[0x2000] = 0xB4
+            memory[0x00FE] = 0x1E
+            memory[0x2001] = 0x1E
+            memory[0x00FD] = 0x34
+            memory[0x00FC] = 0x56
+            memory[0x2002] = 0x80
+            memory[0x0400:0x040A] = disk_id
+            memory[0x0420:0x0422] = [file_id, 0xFF]
+            memory[0x4032] = 0x00
+            memory[0x4033] = 0x80
+            memory.writes.clear()
+
+        mpu, memory = run_program_with_memory(self.rom, 0x9000, 0x9100, memory, setup, max_steps=50000)
+        self.assertEqual(mpu.a, 0x00)
+        last_ppudata_index = max(index for index, write in enumerate(memory.writes) if write[0] == 0x2007)
+        ppu_restore_index = max(
+            index for index, write in enumerate(memory.writes)
+            if write == (0x2000, 0x34)
+        )
+        self.assertLess(last_ppudata_index, ppu_restore_index)
+        self.assertIn((0x2001, 0x06), memory.writes)
+        self.assertNotIn((0x2001, 0x1E), memory.writes)
+
     def test_load_files_restores_ppuctrl_before_reenabling_irqs(self):
         disk_id = [0x01, 0x54, 0x53, 0x54, 0x20, 0x00, 0x01, 0x00, 0x00, 0x00]
         signature = [0x2A, 0x4E, 0x49, 0x4E, 0x54, 0x45, 0x4E, 0x44, 0x4F, 0x2D, 0x48, 0x56, 0x43, 0x2A]
@@ -1247,6 +1373,7 @@ class CpuRoutineTests(unittest.TestCase):
             memory[0x00FA] = 0x04
             memory[0x00FF] = 0xB4
             memory[0x2000] = 0xB4
+            memory[0x2002] = 0x80
 
         mpu, memory = run_subroutine_with_memory(
             self.rom,
@@ -1263,7 +1390,7 @@ class CpuRoutineTests(unittest.TestCase):
     def test_read_data_to_vram_disables_rendering_and_preserves_ppu_state(self):
         memory = DiskReadMemory(
             [0x11, 0x22, 0x91, 0x88],
-            trace_addresses=[0x2000, 0x2001, 0x2006, 0x2007],
+            trace_addresses=[0x2000, 0x2001, 0x2005, 0x2006, 0x2007],
         )
 
         def setup(_, memory):
@@ -1278,6 +1405,9 @@ class CpuRoutineTests(unittest.TestCase):
             memory[0x2000] = 0xB4
             memory[0x00FE] = 0x1E
             memory[0x2001] = 0x1E
+            memory[0x00FD] = 0x34
+            memory[0x00FC] = 0x56
+            memory[0x2002] = 0x80
             memory.writes.clear()
 
         mpu, memory = run_subroutine_with_memory(
@@ -1293,7 +1423,59 @@ class CpuRoutineTests(unittest.TestCase):
         self.assertEqual(memory[0x2001], 0x1E)
         self.assertIn((0x2000, 0x30), memory.writes)
         self.assertIn((0x2001, 0x06), memory.writes)
+        self.assertEqual(memory.writes[-4:], [
+            (0x2005, 0x34),
+            (0x2005, 0x56),
+            (0x2000, 0xB4),
+            (0x2001, 0x1E),
+        ])
         self.assertEqual([value for address, value in memory.writes if address == 0x2007], [0x11, 0x22])
+
+    def test_read_data_to_vram_waits_for_vblank_after_block_trailer_before_rendering(self):
+        memory = PpuStatusTraceDiskReadMemory(
+            [0x11, 0x22, 0x91, 0x88],
+            trace_addresses=[0x2000, 0x2001, 0x2005, 0x2006, 0x2007],
+            ppu_status_values=[0x00, 0x00, 0x80],
+        )
+
+        def setup(_, memory):
+            memory[0x0004] = 0x02
+            memory[0x0005] = 0x00
+            memory[0x0009] = 0x00
+            memory[0x000A] = 0x00
+            memory[0x000B] = 0x20
+            memory[0x000D] = 0x01
+            memory[0x00FA] = 0x04
+            memory[0x00FF] = 0xB4
+            memory[0x2000] = 0xB4
+            memory[0x00FE] = 0x1E
+            memory[0x2001] = 0x1E
+            memory[0x00FD] = 0x34
+            memory[0x00FC] = 0x56
+            memory.writes.clear()
+            memory.events.clear()
+
+        mpu, memory = run_subroutine_with_memory(
+            self.rom,
+            self.labels["ReadData"],
+            memory,
+            setup,
+        )
+        self.assertEqual(mpu.a, 0x00)
+        last_block_trailer_write = max(
+            index for index, event in enumerate(memory.events)
+            if event[0] == "write" and event[1] == 0x4025
+        )
+        vblank_read = next(
+            index for index, event in enumerate(memory.events)
+            if event == ("read", 0x2002, 0x80)
+        )
+        rendering_restore = next(
+            index for index, event in enumerate(memory.events)
+            if event == ("write", 0x2001, 0x1E)
+        )
+        self.assertLess(last_block_trailer_write, vblank_read)
+        self.assertLess(vblank_read, rendering_restore)
 
     def test_save_data_from_vram_preserves_ppuctrl_shadow(self):
         memory = DiskReadMemory([0x91, 0x88], trace_addresses=[0x2000, 0x2006])

@@ -196,7 +196,7 @@ LoadFilesAttempt:
 	LDA #4
 	JSR CheckBlockTypeImpl
 	BNE @error
-	JSR LoadDataImpl
+	JSR LoadDataForLoadFilesImpl
 	BNE @error
 	DEC $06
 	BNE @loop
@@ -597,13 +597,26 @@ SkipFilesImpl:
 LoadDataImpl:
 	JMP ReadDataImpl
 
+LoadDataForLoadFilesImpl:
+	LDA $09
+	BEQ @matched
+	JMP SkipDataImpl
+@matched:
+	LDA $0D
+	BNE @vram
+	JMP ReadDataToRam
+@vram:
+	CLC
+	BCC ReadDataToVram
+
 ReadDataImpl:
 	LDA $09
 	BEQ @matched
 	JMP SkipDataImpl
 @matched:
 	LDA $0D
-	BNE ReadDataToVram
+	BNE ReadDataImplVram
+ReadDataToRam:
 	JSR IsPrgLoadAllowed
 	BCS @ramLoop
 	JMP SkipDataImpl
@@ -618,8 +631,11 @@ ReadDataImpl:
 	JMP @ramLoop
 @ramDone:
 	JMP EndOfBlockReadImpl
+ReadDataImplVram:
+	SEC
 
 ReadDataToVram:
+	PHP
 	LDA ZP_PPUCTRL
 	PHA
 	AND #%01111011
@@ -644,12 +660,20 @@ ReadDataToVram:
 	JMP @loop
 @done:
 	PLA
-	STA PPUMASK
-	STA ZP_PPUMASK
+	STA $0D
 	PLA
-	STA PPUCTRL
-	STA ZP_PPUCTRL
-	JMP EndOfBlockReadImpl
+	STA $0F
+	JSR EndOfBlockReadImpl
+	STA $0C
+	PLP
+	BCC @leaveRenderingDisabled
+	JSR RestorePpuStateAfterVram
+	LDA $0C
+	RTS
+@leaveRenderingDisabled:
+	JSR RestorePpuScrollAndCtrlAfterVram
+	LDA $0C
+	RTS
 
 SaveDataImpl:
 	LDY #$0B
