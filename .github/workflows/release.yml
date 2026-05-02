@@ -1,0 +1,113 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release tag to create, for example v1.0.0
+        required: true
+        default: v1.0.0
+      draft:
+        description: Create the GitHub Release as a draft
+        required: true
+        type: boolean
+        default: false
+      prerelease:
+        description: Mark the GitHub Release as a prerelease
+        required: true
+        type: boolean
+        default: false
+
+run-name: Release ${{ inputs.version }} from ${{ github.ref_name }}
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ inputs.version }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Validate dispatch target
+        run: |
+          if [[ "$GITHUB_REF_NAME" != "master" ]]; then
+            echo "Releases must be dispatched from master; current ref is $GITHUB_REF_NAME" >&2
+            exit 1
+          fi
+
+      - name: Validate version input
+        id: version
+        env:
+          VERSION_INPUT: ${{ inputs.version }}
+        run: |
+          version="$VERSION_INPUT"
+          if [[ "$version" != v* ]]; then
+            version="v$version"
+          fi
+
+          if [[ ! "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$ ]]; then
+            echo "Version must look like v1.2.3 or v1.2.3-rc.1: $version" >&2
+            exit 1
+          fi
+
+          echo "tag=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Ensure tag does not already exist
+        run: |
+          tag="${{ steps.version.outputs.tag }}"
+          if git rev-parse --verify --quiet "refs/tags/$tag" >/dev/null; then
+            echo "Tag already exists locally: $tag" >&2
+            exit 1
+          fi
+
+          if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null 2>&1; then
+            echo "Tag already exists on origin: $tag" >&2
+            exit 1
+          fi
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@v31
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      - name: Run unit tests
+        run: nix develop path:. --command python -m unittest discover -s tests
+
+      - name: Build release assets
+        run: nix develop path:. --command bash scripts/build-release-assets.sh "${{ steps.version.outputs.tag }}"
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+          DRAFT: ${{ inputs.draft }}
+          PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          args=(
+            "$RELEASE_TAG"
+            dist/*
+            --target "$GITHUB_SHA"
+            --title "FreeDiskSysROM $RELEASE_TAG"
+            --notes "FreeDiskSysROM $RELEASE_TAG. Assets include raw BIOS ROM files, archives, and SHA256SUMS."
+          )
+
+          if [[ "$DRAFT" == "true" ]]; then
+            args+=(--draft)
+          fi
+
+          if [[ "$PRERELEASE" == "true" ]]; then
+            args+=(--prerelease)
+          fi
+
+          gh release create "${args[@]}"

@@ -9,6 +9,8 @@
   outputs =
     { self, nixpkgs }:
     let
+      version = builtins.replaceStrings [ "\n" "\r" ] [ "" "" ] (builtins.readFile ./VERSION);
+
       systems = [
         "x86_64-linux"
         "aarch64-linux"
@@ -68,7 +70,7 @@
         in
         pkgs.stdenvNoCC.mkDerivation {
           pname = "freedisksysrom";
-          version = "0-unstable";
+          inherit version;
           src = self;
 
           nativeBuildInputs = [ asm6f ];
@@ -401,7 +403,7 @@
         {
           default = pkgs.stdenvNoCC.mkDerivation {
             pname = "freedisksysrom-tests";
-            version = "0-unstable";
+            inherit version;
             src = self;
 
             nativeBuildInputs = [
@@ -458,6 +460,7 @@
               pkgs.libsamplerate
               pkgs.pkg-config
               pkgs.SDL2
+              pkgs.zip
               python
             ];
 

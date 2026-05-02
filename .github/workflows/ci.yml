@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@v31
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      - name: Run unit tests
+        run: nix develop path:. --command python -m unittest discover -s tests
+
+      - name: Build BIOS ROM
+        run: nix build path:.#freeDiskSysRom
+
+      - name: Build release asset preview
+        run: nix develop path:. --command bash scripts/build-release-assets.sh v0.0.0-ci
+
+      - name: Upload release asset preview
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-assets-preview
+          path: dist/
+          if-no-files-found: error

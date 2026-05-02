@@ -12,6 +12,7 @@ __pycache__/
 # Generated build outputs
 /src/freedisksys.bin
 /src/freedisksys.lst
+/dist/
 /result
 /result-*
 

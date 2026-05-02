@@ -126,6 +126,27 @@ The `-l` flag is very useful for development - it shows the addresses assigned
 to each instruction, so you can easily see how much room remains for a given
 subroutine.
 
+## Release Automation
+
+The current project version is tracked in [`VERSION`](VERSION), currently
+`1.0.0`.
+
+CI runs unit tests, builds the BIOS ROM, and creates a preview of the release
+assets. Releases are intentionally manual: use the `Release` GitHub Actions
+workflow from the `master` branch and provide the desired tag, for example
+`v1.0.0`. The workflow refuses to run from other branches and creates a GitHub
+Release with the generated ROM assets attached.
+
+Release assets can also be built locally:
+
+```sh
+nix develop path:$PWD --command bash scripts/build-release-assets.sh v1.0.0
+```
+
+The generated `dist/` directory contains raw `freedisksysrom-vX.Y.Z.bin` and
+`disksys-vX.Y.Z.rom` files, zip/tar archives with documentation and license
+files, and `SHA256SUMS`.
+
 ## Nestopia on macOS
 
 This repository vendors [Nestopia](https://github.com/0ldsk00l/nestopia) as a
