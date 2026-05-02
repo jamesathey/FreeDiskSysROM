@@ -236,15 +236,107 @@ Compatibility implication:
   `DUMMY-DT` pair. Losing stream alignment after a VRAM file turns the next
   block probe into a premature end/misalignment error (`ERR 28`).
 
+## Research Note: Other Reported Title-Specific Disk Behaviors
+
+The Doki Doki Panic case is not the only public report of FDS software relying
+on behavior outside the simple high-level `LoadFiles` model. The following list
+keeps the same clean-room boundary as the Doki notes: it records public nesdev
+and emulator-issue findings only, without using proprietary BIOS binaries or
+game binaries as implementation references.
+
+Documented hidden-file users:
+
+- `Tobidase Daisakusen` (`SQF-TDS`) is reported alongside Doki as a hidden-file
+  user. The compatibility implication should be the same class as Doki: disk
+  parsing and low-level loaders must not assume that block-2 file count is the
+  physical end of useful block-3/block-4 pairs.
+- Venus Game Converter disks are also reported to expect hidden block-3/block-4
+  pairs beyond the block-2 file count. These are hardware/device-format cases,
+  not ordinary licensed game loads, but they exercise the same parser rule.
+- `Bubble Bobble` and `Patlabor` are weaker candidates. A public nesdev reply
+  recalls Side-B failures after CHR edits and suggests a similar file-count
+  protection, but the exact disk layout was not confirmed in that thread.
+
+Oversized files:
+
+- `Super Lode Runner`, `Super Lode Runner II`, `The Monitor Puzzle: Kinetic
+  Connection`, `The Monitor Puzzle: Kinetic Connection Vol. 2`, and `Mahjong
+  Kazoku` are reported to have a main first-disk file larger than 32768 bytes.
+  Their initial boot load reads a smaller stub, and that stub uses a custom
+  loader that skips the excess bytes before loading the part that fits.
+- For FreeDiskSysROM this is mostly a low-level stream/skip concern. The high
+  level BIOS does not need to fit those oversized files in RAM during boot if
+  the boot file IDs exclude them, but `SkipData`/`XferByte` behavior must remain
+  correct for large skip counts and end-of-side conditions.
+
+Invalid file sizes or custom block formats:
+
+- `Graphic Editor Hokusai` and `Jingorou` are reported to use fake file
+  header/data blocks with actual data much larger than the size recorded in the
+  file header. Public reports describe custom/interleaved/encrypted formats
+  loaded by an initial stub.
+- Front Fareast Magic Card bootleg disks are reported to use deliberately wrong
+  file sizes after a device header, and some Magic Card formats use block type
+  5 for trainer data. These require the middleman device or replacement BIOS
+  semantics, so they are mainly out-of-scope for a normal FDS BIOS replacement.
+- `Quick Hunter` is reported to load an encrypted main program from block type
+  0 through low-level disk I/O routines; common dumps may omit the required
+  block-type byte. A strict `CheckBlockType`-only file loader is not sufficient
+  for this software's own loader, but the public low-level transfer primitives
+  still need to be usable.
+
+IRQ-stream users and CRC-sensitive candidates:
+
+- `Kosodate Gokko` is reported to load its main program data from after the last
+  real file without file block indicators, using the BIOS disk IRQ handler. A
+  public puNES issue gives the concrete failure mode: missing this stream makes
+  the software enter its copy-protection minigame path.
+- `Tonkachi Editor` has a tentative public report that one file block may expect
+  an incorrect CRC, but later discussion says no disk is currently known to rely
+  on a bad CRC. Treat this as a watch item, not as a compatibility requirement.
+- Hacker International-related software is reported to include copier checks
+  around licensee code 0, and some later software uses an oversized-file
+  strategy similar to licensed titles.
+
+Non-BIOS environment requirements:
+
+- Some FDS disks and tools rely on arbitrary disk swaps, extra peripherals, or
+  middleman devices rather than just BIOS behavior. Public examples include
+  Disk BASIC tools, Sunsoft development disks, Tonkachi Editor, disk copiers,
+  FDS file listers, Famicom 3D System titles such as `Falsion` and `Famicom
+  Grand Prix II: 3D Hot Rally`, `Putt Putt Golf` with HORI Track, `Doremikko`
+  keyboard software, Game Doctor disks, and Souseiki Fammy/ROM-QD disks.
+  These should be tracked separately from FreeDiskSysROM's BIOS API behavior.
+
+Compatibility implication:
+
+- The Doki fix generalizes to the confirmed hidden-file class: preserve the
+  distinction between high-level `LoadFiles` count semantics and low-level
+  stream primitives that custom loaders can combine with explicit counts.
+- The next likely FreeDiskSysROM-specific risk is the documented BIOS IRQ
+  handler behavior. `Kosodate Gokko` is the clearest public title/tool report
+  that exercises disk data through IRQ handling rather than the polling path.
+- Oversized/custom-format disks mostly stress `SkipData`, `XferByte`,
+  `XferDone`, error propagation, and the ability of custom game code to keep
+  scanning the physical stream. They do not imply that `LoadFiles` should accept
+  non-standard block types or ignore file header sizes.
+- Device-specific formats and arbitrary disk-swap requirements should not drive
+  BIOS changes unless a normal FDS BIOS API behavior can be isolated from the
+  external hardware requirement.
+
 ## Sources
 
 - https://www.nesdev.org/wiki/FDS_BIOS
 - https://www.nesdev.org/wiki/Family_Computer_Disk_System
 - https://www.nesdev.org/wiki/FDS_disk_format
+- https://www.nesdev.org/wiki/Game_Doctor/Magic_Card_FDS_Format
 - https://www.nesdev.org/wiki/User:TakuikaNinja/Programming_the_FDS
 - https://forums.nesdev.org/viewtopic.php?t=8712
 - https://forums.nesdev.org/viewtopic.php?t=18777
 - https://forums.nesdev.org/viewtopic.php?t=24894
+- https://forums.nesdev.org/viewtopic.php?t=25695
+- https://forums.nesdev.org/viewtopic.php?t=26187
+- https://github.com/punesemu/puNES/issues/396
 - https://github.com/0ldsk00l/nestopia/blob/4470a2e99199d8010322eef4bf680fb3760f6eda/source/core/NstFds.cpp
 - https://github.com/0ldsk00l/nestopia/blob/4470a2e99199d8010322eef4bf680fb3760f6eda/source/core/NstTimer.hpp
 - https://github.com/SourMesen/Mesen2/blob/master/Core/NES/Mappers/FDS/Fds.cpp
