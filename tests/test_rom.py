@@ -109,6 +109,35 @@ def labels_from_listing(listing):
     return labels
 
 
+def asm_value(token):
+    token = token.strip()
+    if token.startswith("#"):
+        token = token[1:]
+    if token.startswith("$"):
+        return int(token[1:], 16)
+    if token.startswith("%"):
+        return int(token[1:], 2)
+    return int(token, 10)
+
+
+def constants_from_source(path):
+    constants = {}
+    for line in path.read_text().splitlines():
+        line = line.split(";", 1)[0]
+        match = re.match(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s+EQU\s+(\S+)", line)
+        if match:
+            constants[match.group(1)] = asm_value(match.group(2))
+    return constants
+
+
+def db_bytes_after_label(path, label):
+    source = path.read_text()
+    match = re.search(rf"^{label}:\s*\n\s*DB\s+([^\n]+)", source, re.MULTILINE)
+    if not match:
+        raise AssertionError(f"{label} DB bytes not found")
+    return [asm_value(part.strip()) for part in match.group(1).split(",")]
+
+
 def run_subroutine(rom, address, setup=None, max_steps=10000):
     memory = [0] * 0x10000
     memory[0xE000:0x10000] = rom
@@ -186,7 +215,7 @@ class DiskReadMemory(TracingMemory):
             return super().__getitem__(key)
         if key == 0x4030:
             self.reads.append(key)
-            return 0x02
+            return 0x80
         if key == 0x4031:
             self.reads.append(key)
             if not self.stream:
@@ -393,6 +422,65 @@ class RomBuildTests(unittest.TestCase):
         self.assertEqual(vectors["NMI"], self.labels["NMI"])
         self.assertEqual(vectors["RESET"], self.labels["RESET"])
         self.assertEqual(vectors["IRQ"], self.labels["IRQ"])
+
+
+class NesdevStaticCompatibilityTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.constants = constants_from_source(SRC / "freedisksys.asm")
+
+    def test_fds_register_addresses_match_nesdev(self):
+        expected = {
+            "IRQLOW": 0x4020,
+            "IRQHIGH": 0x4021,
+            "IRQCTRL": 0x4022,
+            "MASTERIO": 0x4023,
+            "WRITEDATA": 0x4024,
+            "FDSCTRL": 0x4025,
+            "EXTCONNWR": 0x4026,
+            "DISKSTATUS": 0x4030,
+            "READDATA": 0x4031,
+            "DRIVESTATUS": 0x4032,
+            "EXTCONNRD": 0x4033,
+        }
+        for name, value in expected.items():
+            with self.subTest(name=name):
+                self.assertEqual(self.constants[name], value)
+
+    def test_bios_error_codes_match_nesdev(self):
+        expected = {
+            "OK": 0x00,
+            "DISK_NOT_SET": 0x01,
+            "POWER_SUPPLY_FAILURE": 0x02,
+            "WRITE_PROTECTED": 0x03,
+            "WRONG_MAKER_ID": 0x04,
+            "WRONG_GAME": 0x05,
+            "WRONG_GAME_VER": 0x06,
+            "WRONG_SIDE_NUM": 0x07,
+            "WRONG_DISK_NUM": 0x08,
+            "WRONG_ADDL_DISK_ID1": 0x09,
+            "WRONG_ADDL_DISK_ID2": 0x10,
+            "WRONG_SIGNATURE": 0x21,
+            "BLOCK_TYPE_1_EXPECTED": 0x22,
+            "BLOCK_TYPE_2_EXPECTED": 0x23,
+            "BLOCK_TYPE_3_EXPECTED": 0x24,
+            "BLOCK_TYPE_4_EXPECTED": 0x25,
+            "BLOCK_FAILED_CRC": 0x27,
+            "EOF_READ": 0x28,
+            "EOF_WRITE": 0x29,
+            "DISK_FULL": 0x30,
+            "FILE_COUNT_TOO_LARGE": 0x31,
+            "FILE_NOT_FOUND": 0x40,
+        }
+        for name, value in expected.items():
+            with self.subTest(name=name):
+                self.assertEqual(self.constants[name], value)
+
+    def test_disk_info_signature_matches_nesdev_block1_string(self):
+        self.assertEqual(
+            bytes(db_bytes_after_label(SRC / "diskio_private.asm", "DiskSignature")),
+            b"*NINTENDO-HVC*",
+        )
 
 
 class CpuRoutineTests(unittest.TestCase):
@@ -1632,7 +1720,22 @@ class CpuRoutineTests(unittest.TestCase):
                 self.assertNotEqual(current_ctrl & 0x40, 0x00)
         self.assertTrue(saw_write)
 
-    def test_xfer_byte_read_accepts_low_transfer_status_bit(self):
+    def test_xfer_byte_polls_nesdev_and_legacy_emulator_transfer_flags(self):
+        source = (SRC / "diskio_private.asm").read_text()
+        section = source.split("XferByteImpl:", 1)[1].split("ReadKeyboardImpl:", 1)[0]
+        masks = re.findall(r"LDA\s+#%([01]{8})\s+BIT\s+DISKSTATUS", section)
+        self.assertEqual(masks, ["10000010", "10000010"])
+
+    def test_xfer_byte_read_accepts_nesdev_byte_transfer_flag(self):
+        def setup(_, memory):
+            memory[0x00FA] = 0x04
+            memory[0x4030] = 0x80
+            memory[0x4031] = 0xA5
+
+        mpu, _ = run_subroutine(self.rom, self.labels["XferByte"], setup)
+        self.assertEqual(mpu.a, 0xA5)
+
+    def test_xfer_byte_read_accepts_legacy_transfer_compatibility_bit(self):
         def setup(_, memory):
             memory[0x00FA] = 0x04
             memory[0x4030] = 0x02
@@ -1690,7 +1793,16 @@ class CpuRoutineTests(unittest.TestCase):
         self.assertEqual(mpu.a, 0x28)
         self.assertGreater(memory.drive_status_reads, 0)
 
-    def test_xfer_byte_write_accepts_low_transfer_status_bit(self):
+    def test_xfer_byte_write_accepts_nesdev_byte_transfer_flag(self):
+        def setup(mpu, memory):
+            memory[0x00FA] = 0x00
+            memory[0x4030] = 0x80
+            mpu.a = 0x5A
+
+        _, memory = run_subroutine(self.rom, self.labels["XferByte"], setup)
+        self.assertEqual(memory[0x4024], 0x5A)
+
+    def test_xfer_byte_write_accepts_legacy_transfer_compatibility_bit(self):
         def setup(mpu, memory):
             memory[0x00FA] = 0x00
             memory[0x4030] = 0x02
