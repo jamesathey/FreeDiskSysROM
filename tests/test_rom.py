@@ -933,6 +933,40 @@ class CpuRoutineTests(unittest.TestCase):
         ppudata_writes = [value for address, value in memory.writes if address == 0x2007]
         self.assertEqual(ppudata_writes, data + data)
 
+    def test_load_tileset_disables_rendering_and_preserves_ppu_state(self):
+        memory = TracingMemory([0x2000, 0x2001, 0x2007])
+        program = [
+            0xA9, 0x00,        # mode 0, write, fill bit clear
+            0xA0, 0x00,
+            0xA2, 0x01,
+            0x20,
+            self.labels["LoadTileset"] & 0xFF,
+            self.labels["LoadTileset"] >> 8,
+            0x00,
+            0x04,
+            0x4C, 0x00, 0x91,
+        ]
+        data = list(range(0x10, 0x20))
+
+        def setup(_, memory):
+            memory[0x9000:0x9000 + len(program)] = program
+            memory[0x0400:0x0410] = data
+            memory[0x00FF] = 0xB4
+            memory[0x2000] = 0xB4
+            memory[0x00FE] = 0x1E
+            memory[0x2001] = 0x1E
+            memory.writes.clear()
+
+        run_program_with_memory(self.rom, 0x9000, 0x9100, memory, setup)
+        self.assertEqual(memory[0x00FF], 0xB4)
+        self.assertEqual(memory[0x2000], 0xB4)
+        self.assertEqual(memory[0x00FE], 0x1E)
+        self.assertEqual(memory[0x2001], 0x1E)
+        self.assertIn((0x2000, 0x30), memory.writes)
+        self.assertIn((0x2001, 0x06), memory.writes)
+        ppudata_writes = [value for address, value in memory.writes if address == 0x2007]
+        self.assertEqual(ppudata_writes, data)
+
     def test_vram_fill_nametable_with_zero_attribute_does_not_fill_pattern_table(self):
         memory = TracingMemory([0x2007])
         program = [
@@ -1223,7 +1257,42 @@ class CpuRoutineTests(unittest.TestCase):
         self.assertEqual(mpu.a, 0x00)
         self.assertEqual(memory[0x00FF], 0xB4)
         self.assertEqual(memory[0x2000], 0xB4)
-        self.assertIn((0x2000, 0xB0), memory.writes)
+        self.assertIn((0x2000, 0x30), memory.writes)
+        self.assertEqual([value for address, value in memory.writes if address == 0x2007], [0x11, 0x22])
+
+    def test_read_data_to_vram_disables_rendering_and_preserves_ppu_state(self):
+        memory = DiskReadMemory(
+            [0x11, 0x22, 0x91, 0x88],
+            trace_addresses=[0x2000, 0x2001, 0x2006, 0x2007],
+        )
+
+        def setup(_, memory):
+            memory[0x0004] = 0x02
+            memory[0x0005] = 0x00
+            memory[0x0009] = 0x00
+            memory[0x000A] = 0x00
+            memory[0x000B] = 0x20
+            memory[0x000D] = 0x01
+            memory[0x00FA] = 0x04
+            memory[0x00FF] = 0xB4
+            memory[0x2000] = 0xB4
+            memory[0x00FE] = 0x1E
+            memory[0x2001] = 0x1E
+            memory.writes.clear()
+
+        mpu, memory = run_subroutine_with_memory(
+            self.rom,
+            self.labels["ReadData"],
+            memory,
+            setup,
+        )
+        self.assertEqual(mpu.a, 0x00)
+        self.assertEqual(memory[0x00FF], 0xB4)
+        self.assertEqual(memory[0x2000], 0xB4)
+        self.assertEqual(memory[0x00FE], 0x1E)
+        self.assertEqual(memory[0x2001], 0x1E)
+        self.assertIn((0x2000, 0x30), memory.writes)
+        self.assertIn((0x2001, 0x06), memory.writes)
         self.assertEqual([value for address, value in memory.writes if address == 0x2007], [0x11, 0x22])
 
     def test_save_data_from_vram_preserves_ppuctrl_shadow(self):
