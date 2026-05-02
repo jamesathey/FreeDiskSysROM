@@ -884,6 +884,24 @@ XferByteImpl:
 ; end of disk. BIOS error list maps these paths to $01, $28/$29, and $30.
 ; Compatibility assumption: after head end, no further byte-transfer flag may
 ; arrive, so surface the documented error instead of polling forever.
+; Why not poll only $4030.7?
+; Current nesdev hardware research identifies D7 as the byte-transfer flag,
+; but Mesen/Nestopia-style legacy FDS models expose transfer completion on
+; D1 instead. D7-only polling waits until the drive becomes unready in those
+; models, so boot-time disk loads fail even though their data stream is ready.
+;
+; Why not treat $4030.1 as the real transfer flag?
+; The same hardware research identifies D1 as a separate IRQ source, likely
+; the DRAM refresh watchdog, and D7 is the bit tied to byte-transfer IRQ
+; enable/polling behavior. D1 is therefore not a clean-room hardware source
+; for transfer readiness. It is accepted here only as an emulator-compatibility
+; alias, while D7 remains the documented hardware path.
+;
+; Why is accepting D1 tolerable here?
+; XferByte runs from BIOS ROM and repeatedly touches MMIO/system RAM, which is
+; not the long DRAM-only execution pattern associated with the watchdog. If
+; future hardware tests show D1 can assert in this loop, this alias should move
+; behind an emulator-compatibility build option instead of being unconditional.
 @readWait:
 	LDA #%10000010
 	BIT DISKSTATUS
