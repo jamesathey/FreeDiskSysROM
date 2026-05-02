@@ -23,6 +23,8 @@
 ; If you kinda squint, you can see the characters in the 1s and 0s below, since
 ; it's in binary. The hex representation of this data is not useful.
 
+Font1bpp:
+
 ; 0
 DB 00111000b
 DB 01001100b

@@ -175,7 +175,7 @@ def run_subroutine_with_memory(rom, address, memory, setup=None, max_steps=10000
     raise AssertionError(f"subroutine at ${address:04X} did not return")
 
 
-def run_program(rom, pc, sentinel, setup, max_steps=10000):
+def run_program(rom, pc, sentinel, setup, max_steps=50000):
     memory = [0] * 0x10000
     memory[0xE000:0x10000] = rom
     mpu = MPU(memory=memory, pc=pc)
@@ -385,7 +385,7 @@ class MotorRestartDiskReadMemory(DiskReadMemory):
             self.stream = list(self.reset_stream)
 
 
-def run_program_with_memory(rom, pc, sentinel, memory, setup, max_steps=10000):
+def run_program_with_memory(rom, pc, sentinel, memory, setup, max_steps=50000):
     memory[0xE000:0x10000] = rom
     mpu = MPU(memory=memory, pc=pc)
     if hasattr(memory, "attach_mpu"):
@@ -397,6 +397,16 @@ def run_program_with_memory(rom, pc, sentinel, memory, setup, max_steps=10000):
             return mpu, memory
         mpu.step()
     raise AssertionError(f"program at ${pc:04X} did not reach ${sentinel:04X}")
+
+
+def assert_event_subsequence(testcase, events, expected):
+    position = 0
+    for event in events:
+        if event == expected[position]:
+            position += 1
+            if position == len(expected):
+                return
+    testcase.fail(f"event subsequence not found: {expected!r}")
 
 
 class RomBuildTests(unittest.TestCase):
@@ -649,6 +659,57 @@ class CpuRoutineTests(unittest.TestCase):
         )
         self.assertEqual(memory[0x00FF], 0x00)
         self.assertEqual(memory[0x2000], 0x00)
+
+    def test_reset_draws_loading_screen_before_loading_boot_files(self):
+        memory = PpuStatusTraceDiskReadMemory(
+            [],
+            trace_addresses=(0x2001, 0x2006, 0x2007),
+        )
+
+        def setup(_, memory):
+            memory[0x4032] = 0x00
+
+        _, memory = run_program_with_memory(
+            self.rom,
+            self.labels["RESET"],
+            self.labels["LoadFiles"],
+            memory,
+            setup,
+            max_steps=50000,
+        )
+
+        assert_event_subsequence(
+            self,
+            memory.events,
+            [
+                ("write", 0x2006, 0x3F),
+                ("write", 0x2006, 0x00),
+                ("write", 0x2007, 0x0F),
+                ("write", 0x2007, 0x30),
+                ("write", 0x2007, 0x30),
+                ("write", 0x2007, 0x30),
+            ],
+        )
+        assert_event_subsequence(
+            self,
+            memory.events,
+            [
+                ("write", 0x2006, 0x21),
+                ("write", 0x2006, 0xCA),
+                ("write", 0x2007, 23),  # N
+                ("write", 0x2007, 24),  # O
+                ("write", 0x2007, 32),  # W
+                ("write", 0x2007, 36),  # space
+                ("write", 0x2007, 21),  # L
+                ("write", 0x2007, 24),  # O
+                ("write", 0x2007, 10),  # A
+                ("write", 0x2007, 13),  # D
+                ("write", 0x2007, 18),  # I
+                ("write", 0x2007, 23),  # N
+                ("write", 0x2007, 16),  # G
+            ],
+        )
+        self.assertIn(("write", 0x2001, 0x0E), memory.events)
 
     def test_reset_enables_fds_master_io_before_loading_boot_files(self):
         def setup(_, memory):
