@@ -115,6 +115,26 @@ Open compatibility work is tracked in
 
 # Building
 
+To build the standalone BIOS artifact with Nix:
+
+```sh
+nix build .#freeDiskSysRom
+```
+
+The BIOS is written to:
+
+```sh
+./result/share/freedisksysrom/freedisksys.bin
+```
+
+`freeDiskSysRom` is also the default flake package, so `nix build .` builds the
+same artifact. If you are iterating on local uncommitted changes, use the
+working tree path form:
+
+```sh
+nix build path:$PWD#freeDiskSysRom
+```
+
 To build, use [asm6f](https://github.com/freem/asm6f).
 
 ```sh

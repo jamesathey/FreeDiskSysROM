@@ -57,6 +57,18 @@ class NestopiaIntegrationTests(unittest.TestCase):
         self.assertIn("nix run .#verifyNestopiaFdsBios", readme)
         self.assertIn("nix run .#debugNestopiaFdsRom -- /absolute/path/to/game.fds", readme)
 
+    def test_readme_documents_standalone_nix_bios_build(self):
+        readme = (ROOT / "README.md").read_text()
+
+        self.assertIn("nix build .#freeDiskSysRom", readme)
+        self.assertIn("nix build path:$PWD#freeDiskSysRom", readme)
+        self.assertIn("./result/share/freedisksysrom/freedisksys.bin", readme)
+
+    def test_dev_shell_advertises_standalone_nix_bios_build(self):
+        flake = (ROOT / "flake.nix").read_text()
+
+        self.assertIn("Build BIOS: nix build path:$PWD#freeDiskSysRom", flake)
+
     def test_readme_documents_nesert_golfing_fds_smoke_flow(self):
         readme = (ROOT / "README.md").read_text()
 

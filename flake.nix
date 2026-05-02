@@ -466,7 +466,8 @@
 
             shellHook = ''
               echo "FreeDiskSysROM dev shell"
-              echo "Build ROM: (cd src && asm6f freedisksys.asm)"
+              echo "Build BIOS: nix build path:$PWD#freeDiskSysRom"
+              echo "Build ROM manually: (cd src && asm6f freedisksys.asm)"
               echo "Build NESert Golfing FDS: nix build path:$PWD#nesertGolfingFds"
               echo "Build Nestopia: nix build path:$PWD#nestopiaWithFreeDiskSysRom"
               echo "Run debug ROM flow: nix run path:$PWD#debugNestopiaFdsRom -- /absolute/path/to/game.fds"
