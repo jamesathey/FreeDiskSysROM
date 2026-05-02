@@ -98,6 +98,21 @@ The original BIOS approval-screen data is not included. This project keeps a
 clean-room boundary and does not copy proprietary BIOS text, graphics, music,
 animation, or byte sequences.
 
+## Compatibility Target
+
+The compatibility reference is nesdev and independently written hardware
+documentation. For practical execution testing, this repository currently treats
+the bundled Nestopia build as the primary emulator target.
+
+Mesen2 is useful as a secondary diagnostic target, but it currently has known
+FDS behavior differences around disk transfer status, write CRC finalization,
+and some side-switch/read synchronization cases. Changes that only satisfy
+Mesen2 should not override nesdev-backed behavior or regress Nestopia unless the
+behavior is also supported by independent documentation.
+
+Open compatibility work is tracked in
+[`COMPATIBILITY_TODO.md`](COMPATIBILITY_TODO.md).
+
 # Building
 
 To build, use [asm6f](https://github.com/freem/asm6f).
