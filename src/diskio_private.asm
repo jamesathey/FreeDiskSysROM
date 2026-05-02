@@ -804,6 +804,10 @@ StartXferImpl:
 	AND #%10111101
 	STA ZP_FDSCTRL
 	STA FDSCTRL
+; $4025.6 enables CRC; toggle it low first so each block starts fresh.
+	ORA #%01000000
+	STA ZP_FDSCTRL
+	STA FDSCTRL
 	RTS
 
 EndOfBlockReadImpl:
@@ -826,13 +830,24 @@ EndOfBlkWriteImpl:
 	STA FDSCTRL
 	LDA #0
 	JSR XferByteImpl
+; BIOS error $30 is documented for premature end during CRC writes.
+	BNE @done
 	LDA #0
 	JSR XferByteImpl
+	BNE @done
 	LDA ZP_FDSCTRL
 	AND #%11101111
 	STA ZP_FDSCTRL
 	STA FDSCTRL
 	JMP XferDoneImpl
+@done:
+	PHA
+	LDA ZP_FDSCTRL
+	AND #%11101111
+	STA ZP_FDSCTRL
+	STA FDSCTRL
+	PLA
+	RTS
 
 XferDoneImpl:
 	LDA DISKSTATUS
@@ -1273,9 +1288,21 @@ WriteFileSavedPointers:
 	LDA $0E
 	JSR SetNumFilesImpl
 	BNE WriteFinish
-	LDA $0C
+; $4025.2 selects read mode; scan preserved files instead of overwriting them.
+	LDA ZP_FDSCTRL
+	ORA #%00000100
+	STA ZP_FDSCTRL
+	STA FDSCTRL
+	LDA $0E
+	SEC
+	SBC #1
+	PHA
 	STA $06
 	JSR SkipFilesImpl
+	STA $0F
+	PLA
+	STA $0C
+	LDA $0F
 	BNE WriteFinish
 	LDA #3
 	JSR WriteBlockTypeImpl

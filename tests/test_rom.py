@@ -197,7 +197,7 @@ class DiskReadMemory(TracingMemory):
 
 class StalledDiskTransferMemory(TracingMemory):
     def __init__(self, disk_status=0x00, drive_status=0x02):
-        super().__init__([0x4024])
+        super().__init__([0x4024, 0x4025])
         self.disk_status = disk_status
         self.drive_status = drive_status
         self.disk_status_reads = 0
@@ -702,13 +702,23 @@ class CpuRoutineTests(unittest.TestCase):
         self.assertEqual(memory[0x00FA], 0x2D)
         self.assertEqual(memory[0x4025], 0x2D)
 
-    def test_start_xfer_enables_transfer_and_keeps_drive_on(self):
+    def test_start_xfer_enables_transfer_crc_and_keeps_drive_on(self):
         def setup(_, memory):
             memory[0x00FA] = 0x2F
 
         _, memory = run_subroutine(self.rom, self.labels["StartXfer"], setup)
-        self.assertEqual(memory[0x00FA], 0xAD)
-        self.assertEqual(memory[0x4025], 0xAD)
+        self.assertEqual(memory[0x00FA], 0xED)
+        self.assertEqual(memory[0x4025], 0xED)
+
+    def test_start_xfer_resets_crc_before_enabling_transfer_crc(self):
+        memory = TracingMemory([0x4025])
+
+        def setup(_, memory):
+            memory[0x00FA] = 0xEF
+
+        _, memory = run_subroutine_with_memory(self.rom, self.labels["StartXfer"], memory, setup)
+
+        self.assertEqual(memory.writes, [(0x4025, 0xAD), (0x4025, 0xED)])
 
     def test_stop_motor_disables_transfer_irq_enable(self):
         def setup(_, memory):
@@ -1533,6 +1543,95 @@ class CpuRoutineTests(unittest.TestCase):
         self.assertEqual(memory[0x2000], 0xB4)
         self.assertIn((0x2000, 0xB0), memory.writes)
 
+    def test_write_file_reads_existing_files_after_updating_count(self):
+        disk_id = [0x01, 0x54, 0x53, 0x54, 0x20, 0x00, 0x01, 0x00, 0x00, 0x00]
+        signature = [0x2A, 0x4E, 0x49, 0x4E, 0x54, 0x45, 0x4E, 0x44, 0x4F, 0x2D, 0x48, 0x56, 0x43, 0x2A]
+        existing_file_id = 0x07
+        existing_stream = (
+            [0x03, 0x00, existing_file_id] + [0x00] * 8 +
+            [0x00, 0x60, 0x01, 0x00, 0x00] + [0x91, 0x88] +
+            [0x04, 0xA5, 0x91, 0x88]
+        )
+        stream = (
+            [0x00, 0x80, 0x01] + signature + disk_id + [existing_file_id] + [0x00] * 30 + [0x91, 0x88] +
+            existing_stream
+        )
+        memory = DiskReadMemory(stream, trace_addresses=[0x4024])
+        program = [
+            0xA9, 0x01,  # overwrite file slot 1, leaving slot 0 intact
+            0x20,
+            self.labels["WriteFile"] & 0xFF,
+            self.labels["WriteFile"] >> 8,
+            0x00,
+            0x04,
+            0x20,
+            0x04,
+            0x4C, 0x00, 0x91,
+        ]
+        new_header = [0x08] + [0x00] * 8 + [0x00, 0x60, 0x01, 0x00, 0x00, 0x00, 0x60, 0x00]
+
+        def setup(_, memory):
+            memory[0x9000:0x9000 + len(program)] = program
+            memory[0x0400:0x040A] = disk_id
+            memory[0x0420:0x0420 + len(new_header)] = new_header
+            memory[0x6000] = 0x5A
+            memory[0x00FA] = 0x2E
+            memory[0x4032] = 0x00
+            memory[0x4033] = 0x80
+
+        mpu, memory = run_program_with_memory(self.rom, 0x9000, 0x9100, memory, setup, max_steps=80000)
+        write_data = [value for address, value in memory.writes if address == 0x4024]
+
+        self.assertEqual(mpu.a, 0x00)
+        self.assertEqual(
+            write_data,
+            [0x02, 0x02, 0x00, 0x00] +
+            [0x03, 0x01] + new_header[:14] + [0x00, 0x00] +
+            [0x04, 0x5A, 0x00, 0x00],
+        )
+        self.assertEqual(memory.reads.count(0x4031), len(stream))
+
+    def test_write_file_enables_crc_while_writing_bytes(self):
+        disk_id = [0x01, 0x54, 0x53, 0x54, 0x20, 0x00, 0x01, 0x00, 0x00, 0x00]
+        signature = [0x2A, 0x4E, 0x49, 0x4E, 0x54, 0x45, 0x4E, 0x44, 0x4F, 0x2D, 0x48, 0x56, 0x43, 0x2A]
+        stream = [0x00, 0x80, 0x01] + signature + disk_id + [0x00] * 31 + [0x91, 0x88]
+        memory = DiskReadMemory(stream, trace_addresses=[0x4024])
+        program = [
+            0xA9, 0x00,
+            0x20,
+            self.labels["WriteFile"] & 0xFF,
+            self.labels["WriteFile"] >> 8,
+            0x00,
+            0x04,
+            0x20,
+            0x04,
+            0x4C, 0x00, 0x91,
+        ]
+        new_header = [0x08] + [0x00] * 8 + [0x00, 0x60, 0x01, 0x00, 0x00, 0x00, 0x60, 0x00]
+
+        def setup(_, memory):
+            memory[0x9000:0x9000 + len(program)] = program
+            memory[0x0400:0x040A] = disk_id
+            memory[0x0420:0x0420 + len(new_header)] = new_header
+            memory[0x6000] = 0x5A
+            memory[0x00FA] = 0x2E
+            memory[0x4032] = 0x00
+            memory[0x4033] = 0x80
+
+        mpu, memory = run_program_with_memory(self.rom, 0x9000, 0x9100, memory, setup, max_steps=80000)
+
+        self.assertEqual(mpu.a, 0x00)
+        current_ctrl = None
+        saw_write = False
+        for address, value in memory.writes:
+            if address == 0x4025:
+                current_ctrl = value
+            elif address == 0x4024:
+                saw_write = True
+                self.assertIsNotNone(current_ctrl)
+                self.assertNotEqual(current_ctrl & 0x40, 0x00)
+        self.assertTrue(saw_write)
+
     def test_xfer_byte_read_accepts_low_transfer_status_bit(self):
         def setup(_, memory):
             memory[0x00FA] = 0x04
@@ -1619,6 +1718,23 @@ class CpuRoutineTests(unittest.TestCase):
         self.assertEqual(mpu.p & 0x04, 0x00)
         self.assertGreater(memory.drive_status_reads, 0)
         self.assertNotIn((0x4024, 0x5A), memory.writes)
+
+    def test_end_of_block_write_returns_disk_full_from_crc_write(self):
+        memory = StalledDiskTransferMemory(drive_status=0x02)
+
+        def setup(_, memory):
+            memory[0x00FA] = 0x00
+
+        mpu, memory = run_subroutine_with_memory(
+            self.rom,
+            self.labels["EndOfBlkWrite"],
+            memory,
+            setup,
+            max_steps=300,
+        )
+        self.assertEqual(mpu.a, 0x30)
+        self.assertEqual(memory.writes[-1], (0x4025, 0x00))
+        self.assertNotIn((0x4024, 0x00), memory.writes)
 
     def test_get_hardcoded_pointers_fetches_one_pointer(self):
         def setup(mpu, memory):
