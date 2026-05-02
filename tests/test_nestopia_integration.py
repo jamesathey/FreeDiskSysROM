@@ -84,20 +84,21 @@ class NestopiaIntegrationTests(unittest.TestCase):
         self.assertIn('if [[ -n "$smoke_frames" ]]; then', flake)
         self.assertIn('NESTOPIA_QUIT_AFTER_FRAMES="$smoke_frames"', flake)
 
-    def test_nestopia_frontend_seeds_default_pad_bindings(self):
+    def test_nestopia_patch_does_not_seed_default_pad_bindings(self):
         patch = (ROOT / "patches" / "nestopia-auto-exit.patch").read_text()
 
-        self.assertIn("const int nespad_defaults[NDEFS_NESPAD]", patch)
-        self.assertIn('set_default_input("nespad1", defs_nespad[i], std::to_string(nespad_defaults[i]))', patch)
-        self.assertIn('set_default_input("nespad1j", defs_nespad[i], nespad_joystick_defaults[i])', patch)
+        self.assertNotIn("const int nespad_defaults[NDEFS_NESPAD]", patch)
+        self.assertNotIn("seed_default_pad_inputs", patch)
+        self.assertNotIn("set_default_input", patch)
 
-    def test_nestopia_glarea_claims_focus_for_keyboard_input(self):
+    def test_nestopia_patch_does_not_change_keyboard_focus_handling(self):
         patch = (ROOT / "patches" / "nestopia-auto-exit.patch").read_text()
 
-        self.assertIn("case FL_FOCUS:", patch)
-        self.assertIn("case FL_UNFOCUS:", patch)
-        self.assertIn("glarea->take_focus();", patch)
-        self.assertIn("case FL_KEYDOWN: case FL_KEYUP:", patch)
+        self.assertNotIn("dispatch_keyboard_input", patch)
+        self.assertNotIn("case FL_FOCUS:", patch)
+        self.assertNotIn("case FL_UNFOCUS:", patch)
+        self.assertNotIn("glarea->take_focus();", patch)
+        self.assertNotIn("take_focus();", patch)
 
     def test_nestopia_submodule_head_is_reachable_from_origin_master(self):
         result = subprocess.run(

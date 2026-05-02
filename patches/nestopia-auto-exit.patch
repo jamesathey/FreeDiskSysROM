@@ -1,53 +1,21 @@
 diff --git a/source/fltkui/fltkui.cpp b/source/fltkui/fltkui.cpp
+index 5382526..799182c 100644
 --- a/source/fltkui/fltkui.cpp
 +++ b/source/fltkui/fltkui.cpp
-@@ -28,6 +28,7 @@
-  */
-
+@@ -31,2 +31,3 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  #include <algorithm>
 +#include <cstdlib>
  #include <chrono>
- #include <filesystem>
- #include <fstream>
-@@ -82,6 +83,11 @@ int frames{0};
- int framefrags{0};
-
+@@ -86,2 +87,7 @@ int framefrags{0};
  bool fdsgame{false};
 +int auto_exit_frames{0};
 +int auto_exit_count{0};
 +std::string auto_exit_screenshot{};
 +std::string auto_exit_state{};
 +
-
- NstWindow *nstwin{nullptr};
- #ifdef __APPLE__
-@@ -159,6 +165,22 @@ Fl_Menu_Item *get_menuitem(std::string label) {
-     return nullptr;
- }
-
-+void dispatch_keyboard_input(int e) {
-+    #ifdef __APPLE__
-+    inputmgr->event(Fl::event_key(), e == FL_KEYDOWN);
-+    #else
-+    // GNOME has a bad habit of spamming keyup events while holding
-+    // a button down, so Fl::get_key is required here.
-+    int key = Fl::event_key();
-+    bool down = Fl::get_key(key);
-+    inputmgr->event(key, down);
-+    #endif
-+
-+    if (jgm->is_loaded()) {
-+        inputmgr->ui_events();
-+    }
-+}
-+
- void update_refreshrate(void) {
-     // Get the screen refresh rate using an SDL window
-     if (!syncmode) { // Don't use this in "Timer" sync mode
-@@ -173,6 +195,27 @@ void update_refreshrate(void) {
-     SDL_DestroyWindow(sdlwin);
- }
-
+ 
+@@ -182,2 +188,23 @@ void update_refreshrate(void) {
+ 
 +void maybe_auto_exit(const int executed_frames) {
 +    if (!auto_exit_frames || executed_frames <= 0) {
 +        return;
@@ -70,11 +38,7 @@ diff --git a/source/fltkui/fltkui.cpp b/source/fltkui/fltkui.cpp
 +}
 +
  void exec_emu_vsync(void*) {
-     SDL_Event event;
-     while (SDL_PollEvent(&event)) {
-@@ -188,9 +231,14 @@ void exec_emu_vsync(void*) {
-     }
-
+@@ -198,5 +225,10 @@ void exec_emu_vsync(void*) {
      if (!paused) {
 -        for (int i = 0; i < frames * speed; i++) {
 +        const int executed_frames = frames * speed;
@@ -86,69 +50,15 @@ diff --git a/source/fltkui/fltkui.cpp b/source/fltkui/fltkui.cpp
 +    if (!nstwin->shown()) {
 +        return;
      }
-
-     glarea->redraw();
-@@ -205,9 +253,13 @@ void exec_emu_timer(void*) {
-     if (!paused) {
-         for (int i = 0; i < speed; i++) {
-             jgm->exec_frame();
+@@ -216,2 +248,6 @@ void exec_emu_timer(void*) {
          }
 +        maybe_auto_exit(speed);
 +    }
 +    if (!nstwin->shown()) {
 +        return;
      }
-
-     Fl::repeat_timeout(1.0 / jgm->get_frametime(), exec_emu_timer);
-     glarea->redraw();
- }
-@@ -606,19 +658,7 @@ int FltkUi::handle(int e) {
- int NstWindow::handle(int e) {
-     switch (e) {
-         case FL_KEYDOWN: case FL_KEYUP: {
--            #ifdef __APPLE__
--            inputmgr->event(Fl::event_key(), e == FL_KEYDOWN);
--            #else
--            // GNOME has a bad habit of spamming keyup events while holding
--            // a button down, so Fl::get_key is required here.
--            int key = Fl::event_key();
--            bool down = Fl::get_key(key);
--            inputmgr->event(key, down);
--            #endif
--
--            if (jgm->is_loaded()) {
--                inputmgr->ui_events();
--            }
-+            dispatch_keyboard_input(e);
-             break;
-         }
-     }
-@@ -632,6 +672,13 @@ void NstGlArea::draw() {
- int NstGlArea::handle(int e) {
-     int xc, yc;
-     switch (e) {
-+        case FL_FOCUS:
-+        case FL_UNFOCUS:
-+            return 1;
-+        case FL_KEYDOWN:
-+        case FL_KEYUP:
-+            dispatch_keyboard_input(e);
-+            return 1;
-         case FL_ENTER:
-             if (inputmgr->get_lightgun()) {
-                 cursor(setmgr->get_setting("m_hidecrosshair")->val ? FL_CURSOR_NONE : FL_CURSOR_CROSS);
-@@ -644,6 +691,7 @@ int NstGlArea::handle(int e) {
-             cursor(FL_CURSOR_DEFAULT);
-             break;
-         case FL_PUSH:
-+            take_focus();
-             inputmgr->event(Fl::event_button() + 1000, true);
-             return 1; // Must return 1 to receive drag events
-         case FL_RELEASE:
-@@ -814,6 +862,18 @@ int main(int argc, char *argv[]) {
-         return 0;
-     }
-
+@@ -816,2 +852,14 @@ int main(int argc, char *argv[]) {
+ 
 +    if (const char *quit_after_frames = std::getenv("NESTOPIA_QUIT_AFTER_FRAMES")) {
 +        auto_exit_frames = std::max(0, std::atoi(quit_after_frames));
 +    }
@@ -162,100 +72,3 @@ diff --git a/source/fltkui/fltkui.cpp b/source/fltkui/fltkui.cpp
 +    }
 +
      jgm = new JGManager();
-
-     // Set default config options
-@@ -885,6 +945,7 @@ int main(int argc, char *argv[]) {
-
-     glarea->make_current();
-     glarea->show();
-+    glarea->take_focus();
-     videomgr->renderer_init();
-     videomgr->set_dpiscale(glarea->pixels_per_unit());
-     videomgr->resize(glarea->w(), glarea->h());
-diff --git a/source/fltkui/inputmanager.cpp b/source/fltkui/inputmanager.cpp
---- a/source/fltkui/inputmanager.cpp
-+++ b/source/fltkui/inputmanager.cpp
-@@ -38,6 +38,8 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
- #include <iterator>
- #include <regex>
-
-+#include <FL/Enumerations.H>
-+
- #include "uiadapter.h"
-
- #include "inputmanager.h"
-@@ -63,6 +65,16 @@ const char *defs_ui[NDEFS_UI] = {
-     "Fullscreen", "Pause", "Mute", "FastForward", "Screenshot", "Quit"
- };
-
-+const int nespad_defaults[NDEFS_NESPAD] = {
-+    FL_Up, FL_Down, FL_Left, FL_Right,
-+    FL_Tab, FL_Enter, 'x', 'z', 's', 'a'
-+};
-+
-+const char *nespad_joystick_defaults[NDEFS_NESPAD] = {
-+    "j0h0", "j0h1", "j0h2", "j0h3",
-+    "j0b4", "j0b6", "j0b1", "j0b0", "j0b3", "j0b2"
-+};
-+
- const int ui_defaults[NDEFS_UI - 1] = {
-     0xffbd + 1, 0xffbd + 2, 0xffbd + 3, 0xffbd + 4, 0xffbd + 5,
-     0xffbd + 6, 0xffbd + 7, 0xffbd + 8, 'f', 'p', 'm', '`', 0xffbd + 9
-@@ -124,10 +136,41 @@ void InputManager::assign() {
-         coreinput[i].rel = (int32_t*)calloc(2, sizeof(int32_t)); // Magic Number
-     }
-
-+    seed_default_pad_inputs();
-     remap_kb();
-     remap_js();
- }
-
-+void InputManager::set_default_input(const std::string& device,
-+                                     const std::string& def,
-+                                     const std::string& val) {
-+    if (setmgr.get_input(device, def).empty()) {
-+        setmgr.set_input(device, def, val);
-+    }
-+}
-+
-+void InputManager::seed_default_pad_inputs() {
-+    bool keyboard_defaults_needed = true;
-+    bool joystick_defaults_needed = true;
-+
-+    for (size_t i = 0; i < NDEFS_NESPAD; ++i) {
-+        keyboard_defaults_needed &= setmgr.get_input("nespad1", defs_nespad[i]).empty();
-+        joystick_defaults_needed &= setmgr.get_input("nespad1j", defs_nespad[i]).empty();
-+    }
-+
-+    if (keyboard_defaults_needed) {
-+        for (size_t i = 0; i < NDEFS_NESPAD; ++i) {
-+            set_default_input("nespad1", defs_nespad[i], std::to_string(nespad_defaults[i]));
-+        }
-+    }
-+
-+    if (joystick_defaults_needed) {
-+        for (size_t i = 0; i < NDEFS_NESPAD; ++i) {
-+            set_default_input("nespad1j", defs_nespad[i], nespad_joystick_defaults[i]);
-+        }
-+    }
-+}
-+
- void InputManager::unassign() {
-     jxmap.clear();
-     jamap.clear();
-diff --git a/source/fltkui/inputmanager.h b/source/fltkui/inputmanager.h
---- a/source/fltkui/inputmanager.h
-+++ b/source/fltkui/inputmanager.h
-@@ -41,10 +41,12 @@ private:
-
-     void assign();
-     void unassign();
-+    void seed_default_pad_inputs();
-     void remap_kb();
-     void remap_js();
-
-     void set_inputdef(SDL_Event& evt);
-+    void set_default_input(const std::string& device, const std::string& def, const std::string& val);
-
-     JGManager &jgm;
-     SettingManager &setmgr;

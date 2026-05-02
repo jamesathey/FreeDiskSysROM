@@ -195,6 +195,60 @@ class DiskReadMemory(TracingMemory):
         return super().__getitem__(key)
 
 
+class JoypadMemory(list):
+    SERIAL_BUTTONS = {
+        "A": 0x01,
+        "B": 0x02,
+        "Select": 0x04,
+        "Start": 0x08,
+        "Up": 0x10,
+        "Down": 0x20,
+        "Left": 0x40,
+        "Right": 0x80,
+    }
+
+    def __init__(self, pad1=0, pad2=0, exp1=0, exp2=0):
+        super().__init__([0] * 0x10000)
+        self.pad1 = pad1
+        self.pad2 = pad2
+        self.exp1 = exp1
+        self.exp2 = exp2
+        self.strobe = 0
+        self.index1 = 0
+        self.index2 = 0
+
+    def __getitem__(self, key):
+        if isinstance(key, slice):
+            return super().__getitem__(key)
+        if key == 0x4016:
+            value, self.index1 = self._read_port(self.pad1, self.exp1, self.index1)
+            return value
+        if key == 0x4017:
+            value, self.index2 = self._read_port(self.pad2, self.exp2, self.index2)
+            return value
+        return super().__getitem__(key)
+
+    def __setitem__(self, key, value):
+        if isinstance(key, slice):
+            super().__setitem__(key, value)
+            return
+        value &= 0xFF
+        if key == 0x4016:
+            old = self.strobe
+            self.strobe = value & 0x01
+            if old and not self.strobe:
+                self.index1 = 0
+                self.index2 = 0
+        super().__setitem__(key, value)
+
+    def _read_port(self, built_in, expansion, index):
+        bit = index if index < 8 else 7
+        value = ((built_in >> bit) & 0x01) | (((expansion >> bit) & 0x01) << 1)
+        if not self.strobe:
+            index += 1
+        return value, index
+
+
 class InterruptGuardDiskReadMemory(DiskReadMemory):
     def __init__(self, stream, trace_addresses=()):
         super().__init__(stream, trace_addresses)
@@ -335,6 +389,43 @@ class CpuRoutineTests(unittest.TestCase):
         _, memory = run_subroutine(self.rom, self.labels["FileMatchTest"], setup)
         self.assertEqual(memory[0x0009], 0xFF)
         self.assertEqual(memory[0x000E], 0x02)
+
+    def test_read_pads_packs_up_as_bios_compatible_bit(self):
+        memory = JoypadMemory(pad1=JoypadMemory.SERIAL_BUTTONS["Up"])
+
+        _, memory = run_subroutine_with_memory(
+            self.rom,
+            self.labels["ReadPads"],
+            memory,
+        )
+
+        self.assertEqual(memory[0x00F5], 0x08)
+        self.assertEqual(memory[0x00F6], 0x00)
+        self.assertEqual(memory[0x0000], 0x00)
+        self.assertEqual(memory[0x0001], 0x00)
+
+    def test_read_pads_packs_start_separately_from_up(self):
+        memory = JoypadMemory(pad1=JoypadMemory.SERIAL_BUTTONS["Start"])
+
+        _, memory = run_subroutine_with_memory(
+            self.rom,
+            self.labels["ReadPads"],
+            memory,
+        )
+
+        self.assertEqual(memory[0x00F5], 0x10)
+
+    def test_read_down_pads_reports_bios_compatible_up_transition(self):
+        memory = JoypadMemory(pad1=JoypadMemory.SERIAL_BUTTONS["Up"])
+
+        _, memory = run_subroutine_with_memory(
+            self.rom,
+            self.labels["ReadDownPads"],
+            memory,
+        )
+
+        self.assertEqual(memory[0x00F5], 0x08)
+        self.assertEqual(memory[0x00F7], 0x08)
 
     def test_file_match_test_matches_boot_file_id(self):
         def setup(mpu, memory):
