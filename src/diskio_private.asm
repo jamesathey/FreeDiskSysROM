@@ -769,11 +769,17 @@ CheckBlockTypeImpl:
 	BEQ @seek
 	CMP #$80
 	BEQ @seek
+; Keep a read EOF from XferByte instead of reporting a block-type mismatch.
+; Reference: nesdev documents $4030.6 as end-of-head and BIOS error $28 as
+; file-ended-prematurely during reads.
+	CMP #EOF_READ
+	BEQ @done
 	CMP $0F
 	BEQ @ok
 	LDA $0F
 	CLC
 	ADC #$21
+@done:
 	RTS
 @ok:
 	LDA #OK
@@ -858,19 +864,68 @@ XferByteImpl:
 	AND #%00000100
 	BEQ @write
 	PLA
+; References: nesdev documents $4030.7 as byte-transfer, $4030.6 as
+; end-of-head, $4032.0 as disk-not-inserted, and $4032.1 as not-ready/head at
+; end of disk. BIOS error list maps these paths to $01, $28/$29, and $30.
+; Compatibility assumption: after head end, no further byte-transfer flag may
+; arrive, so surface the documented error instead of polling forever.
 @readWait:
-	LDA DISKSTATUS
-	AND #%10000010
+	LDA #%10000010
+	BIT DISKSTATUS
+	BNE @readReady
+	BVS @readEof
+	LDA DRIVESTATUS
+	AND #%00000001
+	BNE @readDiskMissing
+	LDA DRIVESTATUS
+	AND #%00000010
 	BEQ @readWait
+@readEof:
+	LDA #EOF_READ
+	PLP
+	ORA #0
+	RTS
+@readDiskMissing:
+	LDA #DISK_NOT_SET
+	PLP
+	ORA #0
+	RTS
+@readReady:
 	LDA READDATA
 	PLP
 	ORA #0
 	RTS
 @write:
 @writeWait:
-	LDA DISKSTATUS
-	AND #%10000010
+	LDA #%10000010
+	BIT DISKSTATUS
+	BNE @writeReady
+	BVS @writeEof
+	LDA DRIVESTATUS
+	AND #%00000001
+	BNE @writeDiskMissing
+	LDA DRIVESTATUS
+	AND #%00000010
 	BEQ @writeWait
+@writeFull:
+	PLA
+	LDA #DISK_FULL
+	PLP
+	ORA #0
+	RTS
+@writeEof:
+	PLA
+	LDA #EOF_WRITE
+	PLP
+	ORA #0
+	RTS
+@writeDiskMissing:
+	PLA
+	LDA #DISK_NOT_SET
+	PLP
+	ORA #0
+	RTS
+@writeReady:
 	PLA
 	STA WRITEDATA
 	PLP

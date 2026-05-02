@@ -195,6 +195,30 @@ class DiskReadMemory(TracingMemory):
         return super().__getitem__(key)
 
 
+class StalledDiskTransferMemory(TracingMemory):
+    def __init__(self, disk_status=0x00, drive_status=0x02):
+        super().__init__([0x4024])
+        self.disk_status = disk_status
+        self.drive_status = drive_status
+        self.disk_status_reads = 0
+        self.drive_status_reads = 0
+        self.read_data_reads = 0
+
+    def __getitem__(self, key):
+        if isinstance(key, slice):
+            return super().__getitem__(key)
+        if key == 0x4030:
+            self.disk_status_reads += 1
+            return self.disk_status
+        if key == 0x4031:
+            self.read_data_reads += 1
+            return 0x00
+        if key == 0x4032:
+            self.drive_status_reads += 1
+            return self.drive_status
+        return super().__getitem__(key)
+
+
 class PpuStatusTraceDiskReadMemory(DiskReadMemory):
     def __init__(self, stream, trace_addresses=(), ppu_status_values=()):
         super().__init__(stream, trace_addresses)
@@ -1531,6 +1555,42 @@ class CpuRoutineTests(unittest.TestCase):
         self.assertTrue(memory.transfer_status_read_i_flags)
         self.assertTrue(all(memory.transfer_status_read_i_flags))
 
+    def test_xfer_byte_read_returns_eof_when_drive_becomes_unready(self):
+        memory = StalledDiskTransferMemory(drive_status=0x02)
+
+        def setup(mpu, memory):
+            mpu.p &= ~0x04
+            memory[0x00FA] = 0x04
+
+        mpu, memory = run_subroutine_with_memory(
+            self.rom,
+            self.labels["XferByte"],
+            memory,
+            setup,
+            max_steps=200,
+        )
+        self.assertEqual(mpu.a, 0x28)
+        self.assertEqual(mpu.p & 0x04, 0x00)
+        self.assertGreater(memory.drive_status_reads, 0)
+        self.assertEqual(memory.read_data_reads, 0)
+
+    def test_check_block_type_returns_eof_when_drive_becomes_unready(self):
+        memory = StalledDiskTransferMemory(drive_status=0x02)
+
+        def setup(mpu, memory):
+            memory[0x00FA] = 0x04
+            mpu.a = 0x01
+
+        mpu, memory = run_subroutine_with_memory(
+            self.rom,
+            self.labels["CheckBlockType"],
+            memory,
+            setup,
+            max_steps=300,
+        )
+        self.assertEqual(mpu.a, 0x28)
+        self.assertGreater(memory.drive_status_reads, 0)
+
     def test_xfer_byte_write_accepts_low_transfer_status_bit(self):
         def setup(mpu, memory):
             memory[0x00FA] = 0x00
@@ -1539,6 +1599,26 @@ class CpuRoutineTests(unittest.TestCase):
 
         _, memory = run_subroutine(self.rom, self.labels["XferByte"], setup)
         self.assertEqual(memory[0x4024], 0x5A)
+
+    def test_xfer_byte_write_returns_disk_full_when_drive_becomes_unready(self):
+        memory = StalledDiskTransferMemory(drive_status=0x02)
+
+        def setup(mpu, memory):
+            mpu.p &= ~0x04
+            memory[0x00FA] = 0x00
+            mpu.a = 0x5A
+
+        mpu, memory = run_subroutine_with_memory(
+            self.rom,
+            self.labels["XferByte"],
+            memory,
+            setup,
+            max_steps=200,
+        )
+        self.assertEqual(mpu.a, 0x30)
+        self.assertEqual(mpu.p & 0x04, 0x00)
+        self.assertGreater(memory.drive_status_reads, 0)
+        self.assertNotIn((0x4024, 0x5A), memory.writes)
 
     def test_get_hardcoded_pointers_fetches_one_pointer(self):
         def setup(mpu, memory):
