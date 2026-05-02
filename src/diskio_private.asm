@@ -412,6 +412,9 @@ GetDiskInfoFinish:
 	RTS
 
 CheckDiskHeaderImpl:
+	JSR StartMotorImpl
+	JSR WaitForDriveReadyImpl
+	BNE @done
 	LDA #1
 	JSR CheckBlockTypeImpl
 	BNE @done
@@ -420,6 +423,7 @@ CheckDiskHeaderImpl:
 	LDX #0
 @id:
 	JSR XferByteImpl
+	BCS @done
 	STA $0C
 	TXA
 	TAY
@@ -435,6 +439,7 @@ CheckDiskHeaderImpl:
 	CPX #10
 	BNE @id
 	JSR XferByteImpl
+	BCS @done
 	STA $08
 	LDX #30
 	JSR SkipXBytes
@@ -447,6 +452,7 @@ GetNumFilesImpl:
 	JSR CheckBlockTypeImpl
 	BNE @done
 	JSR XferByteImpl
+	BCS @done
 	STA $06
 	JMP EndOfBlockReadImpl
 @done:
@@ -461,6 +467,13 @@ SetNumFilesImpl:
 	JMP EndOfBlkWriteImpl
 
 FileMatchTestImpl:
+	JSR ReadFileHeaderImpl
+	BNE @done
+	JSR FileMatchOnlyImpl
+@done:
+	RTS
+
+FileMatchOnlyImpl:
 	LDA #$FF
 	STA $09
 	LDY #0
@@ -595,7 +608,27 @@ SkipFilesImpl:
 	RTS
 
 LoadDataImpl:
-	JMP ReadDataImpl
+; Low-level LoadData callers are expected to already be positioned at the
+; matching file's data block. Still check for block type 4 here rather than
+; blindly entering ReadDataImpl:
+;
+; - The high-level LoadFiles path reaches the same data reader after matching or
+;   skipping a file header, but custom game loaders can call FileMatchTest,
+;   CheckBlockType, LoadData, and XferDone directly.
+; - Hidden-file loaders, including the publicly documented Doki Doki Panic
+;   side-B loader, may keep scanning block-3/block-4 pairs beyond the block-2
+;   file count. Treating a missing/misaligned block 4 as "just skip" would hide
+;   the real stream position error and can turn copy-protection probes into
+;   later EOF failures.
+; - This routine therefore preserves the strict public API contract: if the
+;   caller asks to load data, the next block must be a data block.
+	LDA #4
+	JSR CheckBlockTypeImpl
+	BNE @done
+@blockOk:
+	JSR ReadDataImpl
+@done:
+	RTS
 
 LoadDataForLoadFilesImpl:
 	LDA $09
@@ -624,6 +657,7 @@ ReadDataToRam:
 	JSR FileSizeRemaining
 	BEQ @ramDone
 	JSR XferByteImpl
+	BCS @ramError
 	LDY #0
 	STA ($0A),Y
 	JSR IncPtr0A
@@ -631,10 +665,50 @@ ReadDataToRam:
 	JMP @ramLoop
 @ramDone:
 	JMP EndOfBlockReadImpl
+@ramError:
+	JSR RestoreXferStatus
+	RTS
 ReadDataImplVram:
 	SEC
 
 ReadDataToVram:
+; Read a disk file's block-4 payload directly into PPU address space.
+;
+; Entry paths intentionally communicate different restoration requirements via
+; carry:
+;
+; - ReadDataImplVram enters with carry set. This is the public low-level
+;   ReadData/LoadData path. The caller did not go through the high-level disk
+;   API wrapper, so this routine must leave PPU rendering state coherent before
+;   returning.
+; - LoadDataForLoadFilesImpl enters with carry clear. The high-level LoadFiles
+;   wrapper owns the larger disk transaction and can leave rendering disabled
+;   until its normal restore path.
+;
+; The disk-specific carry-set restore below deliberately does NOT call
+; RestorePpuStateAfterVram. That generic VRAM helper waits for VBlank before
+; restoring scroll/rendering state, which is correct for ordinary VRAM helpers
+; but wrong while the FDS drive is still scanning a disk side.
+;
+; Public hardware notes describe the FDS as a serial Quick Disk-style stream:
+; servicing $4030/$4031 acknowledges transfer state, it does not pause the head.
+; The nesdev emulation notes also document that disk position advances even
+; when disk IRQs are disabled, normally crossing CRC bytes, gaps, and the next
+; block-start mark. Open emulator cores model the same constraint: Nestopia
+; catches its FDS unit up to the current CPU cycle before register accesses,
+; while Mesen2 and puNES advance disk position from their CPU-cycle hooks.
+;
+; Consequence: a one-frame VBlank wait after a VRAM disk load can let the drive
+; pass hundreds of disk-byte times. The publicly documented Doki Doki Panic
+; side-B custom loader expects to resume immediately at the next block-3/block-4
+; pair, including the hidden DUMMY-DT file beyond block-2's file count. If we
+; wait for VBlank here, the next CheckBlockType/FileMatchTest probe can see the
+; wrong byte or end-of-head and report ERR 28.
+;
+; Keep CPU IRQs masked until after EndOfBlockReadCore and the PPU register
+; restore. A disk IRQ/NMI observing half-restored PPUCTRL/PPUMASK/scroll state
+; would be a separate race. RestoreXferStatus performs the final public status
+; restore after A has been set to the disk error/result code.
 	PHP
 	LDA ZP_PPUCTRL
 	PHA
@@ -655,24 +729,48 @@ ReadDataToVram:
 	JSR FileSizeRemaining
 	BEQ @done
 	JSR XferByteImpl
+	BCS @readError
 	STA PPUDATA
 	JSR DecFileSize
 	JMP @loop
 @done:
 	PLA
 	STA $0D
+; Consume the CRC/trailer for the just-read data block before exposing any
+; caller-visible state. Low-level callers may keep transfer IRQs armed between
+; blocks without the public API wrapper, so CPU IRQs stay masked until the PPU
+; state is coherent again.
+	JSR EndOfBlockReadCore
+	STA $0C
+	JMP @restore
+@readError:
+	STA $0C
+	PLA
+	STA $0D
+@restore:
+	LDX $0F
 	PLA
 	STA $0F
-	JSR EndOfBlockReadImpl
-	STA $0C
 	PLP
+	TXA
+	PHA
 	BCC @leaveRenderingDisabled
-	JSR RestorePpuStateAfterVram
+; Public low-level VRAM disk read: restore rendering immediately, without a
+; VBlank wait, so the caller can continue consuming the live disk stream.
+	JSR RestorePpuStateAfterDiskVram
+	PLA
+	STA $0F
 	LDA $0C
+	JSR RestoreXferStatus
 	RTS
 @leaveRenderingDisabled:
+; High-level LoadFiles VRAM path: restore the scroll/control latches needed by
+; the wrapper but leave rendering disabled for the outer disk API restore.
 	JSR RestorePpuScrollAndCtrlAfterVram
+	PLA
+	STA $0F
 	LDA $0C
+	JSR RestoreXferStatus
 	RTS
 
 SaveDataImpl:
@@ -763,40 +861,55 @@ StartMotorImpl:
 
 CheckBlockTypeImpl:
 	STA $0F
+	PHP
+	SEI
 	JSR StartXferImpl
 @seek:
 	JSR XferByteImpl
+	BCS @done
 	BEQ @seek
 	CMP #$80
 	BEQ @seek
-; Keep a read EOF from XferByte instead of reporting a block-type mismatch.
-; Reference: nesdev documents $4030.6 as end-of-head and BIOS error $28 as
-; file-ended-prematurely during reads.
-	CMP #EOF_READ
-	BEQ @done
 	CMP $0F
 	BEQ @ok
 	LDA $0F
 	CLC
 	ADC #$21
 @done:
+	TAX
+	PLA
+	PHA
+	PLP
+	TXA
 	RTS
 @ok:
+	PLA
+	STA $0F
 	LDA #OK
 	RTS
 
 WriteBlockTypeImpl:
-	PHA
+	STA $0F
+	PHP
+	SEI
 	LDA ZP_FDSCTRL
 	AND #%11111011
 	ORA #%00100000
 	STA ZP_FDSCTRL
 	STA FDSCTRL
 	JSR StartXferImpl
-	PLA
+	LDA $0F
 	JSR XferByteImpl
+	TAX
+	PLA
+	STA $0F
+	TXA
+	BCS @error
 	LDA #OK
+@done:
 	RTS
+@error:
+	JMP RestoreXferStatus
 
 StartXferImpl:
 	LDA ZP_FDSCTRL
@@ -811,17 +924,31 @@ StartXferImpl:
 	RTS
 
 EndOfBlockReadImpl:
+	JSR EndOfBlockReadCore
+	JMP RestoreXferStatus
+
+EndOfBlockReadCore:
 	LDA ZP_FDSCTRL
 	ORA #%00010000
 	STA ZP_FDSCTRL
 	STA FDSCTRL
 	JSR XferByteImpl
+	BCS @done
 	JSR XferByteImpl
+	BCS @done
 	LDA ZP_FDSCTRL
 	AND #%11101111
 	STA ZP_FDSCTRL
 	STA FDSCTRL
 	JMP XferDoneImpl
+@done:
+	PHA
+	LDA ZP_FDSCTRL
+	AND #%11101111
+	STA ZP_FDSCTRL
+	STA FDSCTRL
+	PLA
+	RTS
 
 EndOfBlkWriteImpl:
 	LDA ZP_FDSCTRL
@@ -839,7 +966,8 @@ EndOfBlkWriteImpl:
 	AND #%11101111
 	STA ZP_FDSCTRL
 	STA FDSCTRL
-	JMP XferDoneImpl
+	JSR XferDoneImpl
+	JMP RestoreXferStatus
 @done:
 	PHA
 	LDA ZP_FDSCTRL
@@ -847,28 +975,25 @@ EndOfBlkWriteImpl:
 	STA ZP_FDSCTRL
 	STA FDSCTRL
 	PLA
+	JSR RestoreXferStatus
+	RTS
+
+RestoreXferStatus:
+	TAX
+	LDA $0F
+	PHA
+	PLP
+	TXA
 	RTS
 
 XferDoneImpl:
 	LDA DISKSTATUS
 	AND #%00010000
 	BNE @crc
-	LDA DISKSTATUS
-	AND #%01000000
-	BNE @eof
 	LDA #OK
 	RTS
 @crc:
 	LDA #BLOCK_FAILED_CRC
-	RTS
-@eof:
-	LDA ZP_FDSCTRL
-	AND #%00000100
-	BEQ @writeEof
-	LDA #EOF_READ
-	RTS
-@writeEof:
-	LDA #EOF_WRITE
 	RTS
 
 XferByteImpl:
@@ -916,16 +1041,19 @@ XferByteImpl:
 @readEof:
 	LDA #EOF_READ
 	PLP
+	SEC
 	ORA #0
 	RTS
 @readDiskMissing:
 	LDA #DISK_NOT_SET
 	PLP
+	SEC
 	ORA #0
 	RTS
 @readReady:
 	LDA READDATA
 	PLP
+	CLC
 	ORA #0
 	RTS
 @write:
@@ -944,24 +1072,28 @@ XferByteImpl:
 	PLA
 	LDA #DISK_FULL
 	PLP
+	SEC
 	ORA #0
 	RTS
 @writeEof:
 	PLA
 	LDA #EOF_WRITE
 	PLP
+	SEC
 	ORA #0
 	RTS
 @writeDiskMissing:
 	PLA
 	LDA #DISK_NOT_SET
 	PLP
+	SEC
 	ORA #0
 	RTS
 @writeReady:
 	PLA
 	STA WRITEDATA
 	PLP
+	CLC
 	ORA #0
 	RTS
 
@@ -1349,12 +1481,14 @@ ReadAndVerifySignature:
 	LDX #0
 @loop:
 	JSR XferByteImpl
+	BCS @done
 	CMP DiskSignature,X
 	BNE @bad
 	INX
 	CPX #14
 	BNE @loop
 	LDA #OK
+@done:
 	RTS
 @bad:
 	LDA #WRONG_SIGNATURE
@@ -1386,10 +1520,14 @@ SkipDataImpl:
 	JSR FileSizeRemaining
 	BEQ @done
 	JSR XferByteImpl
+	BCS @error
 	JSR DecFileSize
 	JMP SkipDataImpl
 @done:
 	JMP EndOfBlockReadImpl
+@error:
+	JSR RestoreXferStatus
+	RTS
 
 SkipXBytes:
 	TXA

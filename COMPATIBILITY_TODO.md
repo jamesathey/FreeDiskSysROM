@@ -29,6 +29,23 @@ This is a pragmatic compatibility alias, not a hardware conclusion. A better
 long-term implementation should avoid depending on this bit-layout difference
 for normal transfers.
 
+nesdev findings:
+
+- `Family Computer Disk System` documents `$4025.7` as byte-transfer IRQ enable
+  and `$4030.7` as the byte-transfer flag. The flag is reset when `$4024`,
+  `$4031`, or `$4030` is serviced, and reading `$4030` acknowledges timer and
+  disk IRQs.
+- `Programming the FDS` documents `$4030.1` as the DRAM refresh watchdog IRQ,
+  not the byte-transfer flag. Treating D1 as transfer-ready is therefore only a
+  legacy-emulator compatibility alias.
+- `FDS BIOS` documents that disk API callers should disable non-disk IRQ
+  sources and should also disable NMIs, for example by calling `VINTWait`, to
+  avoid races during disk access. It also documents that the BIOS preserves
+  `$0101` on entry/exit of the high-level disk routines.
+- The `FDS emulation attempt and questions` forum thread documents that disk
+  position advances even when disk IRQs are disabled, and that the bytes usually
+  consumed with disk IRQ disabled are CRC, gaps, and the one-bit block start.
+
 Planned direction:
 
 1. Rework normal `XferByte`/`Xfer1stByte` transfers around the existing disk
@@ -60,6 +77,20 @@ a CPU-visible transfer-complete signal while CRC control is set.
 The long-term implementation should model CRC output as a drive-side phase
 rather than as two ordinary CPU data bytes when that is compatible with nesdev
 and Nestopia behavior.
+
+nesdev findings:
+
+- `Family Computer Disk System` documents `$4025.4` as CRC transfer control and
+  `$4025.6` as CRC enable/reset. Disabling CRC resets its state; the BIOS
+  disables CRC between file blocks and enables it before each block.
+- The `FDS emulation attempt and questions` forum thread describes `$4025.4`
+  during reads as verifying the two CRC bytes, and during writes as causing the
+  CRC accumulator contents to be written to disk. It also warns that after CRC
+  has been read/written, the adapter continues transferring data bytes even
+  inside the gap.
+- The `FDS disk format` page documents that CRCs are physically stored after
+  each block but omitted from common `.FDS` images, and that the RAM adapter,
+  not 6502 software, calculates/verifies CRC.
 
 Planned direction:
 
@@ -94,3 +125,130 @@ Acceptance criteria:
 - Any FreeDiskSysROM change motivated by Mesen2 read-side behavior must also be
   defensible from nesdev or independent hardware notes.
 - Nestopia behavior must not regress to match Mesen2-only failures.
+
+## Research Note: Doki Doki Panic Hidden Files
+
+Public nesdev material documents the relevant Doki Doki Panic compatibility
+facts:
+
+- `FDS disk format` documents hidden files: files can exist after the block-2
+  file count, and games may use a custom loader that hard-codes a larger file
+  count to read them.
+- The `Copy protection methods on FDS disks` forum thread names `Yume Koujou
+  Doki Doki Panic` as a hidden-file user and says proper disk parsing should
+  check for valid block-3/block-4 pairs beyond the block-2 count.
+- A public nesdev discussion of Yume Kojo Doki Doki Panic compatibility
+  identifies the side-B hidden file as `DUMMY-DT`, describes the side-B file
+  count as short by one file, and says the earlier loader supplies the larger
+  count explicitly. Its load lists include the hidden file and treat loading
+  one fewer file as the copy-protection failure path.
+
+Compatibility implication:
+
+- `FileMatchTest`, `LoadData`, `CheckBlockType`, `EndOfBlockRead`, and the IRQ
+  acknowledge behavior must remain usable as low-level building blocks outside
+  the high-level `LoadFiles` wrapper. Games can and do bypass block-2 file
+  count semantics.
+- High-level `LoadFiles` should continue to ignore files beyond block-2 count;
+  Doki compatibility comes from preserving the low-level building blocks that a
+  custom loader can combine with an explicit count including hidden files.
+- A custom loader may call `XferDone` after consuming its explicit file count.
+  If the head has naturally reached end-of-side by then, `$4030.6` must not be
+  turned into `ERR 28`; premature EOF is handled while bytes are still being
+  read, not by the final cleanup call.
+
+## Research Note: Doki Doki Panic Side-B Stream Timing
+
+The side-B failure is not just a hidden-file-count issue. Public hardware notes
+and open emulator implementations both point at the same timing constraint:
+once the disk motor is running and the drive is scanning, CPU-side waiting can
+let the stream advance past the next block boundary.
+
+Direct public evidence:
+
+- `Family Computer Disk System` describes the drive as a Quick Disk-style
+  serial medium with no random access and no intelligent tracking. Data is read
+  by spinning the disk and waiting until the desired file passes under the
+  head; a full side takes about seven seconds.
+- `Family Computer Disk System` documents `$4030.7` as the byte-transfer flag,
+  set every 8 transferred bits and cleared by servicing `$4024`, `$4031`, or
+  `$4030`. It also documents `$4025.7` as the disk IRQ enable for those byte
+  transfers. Servicing status/data acknowledges IRQs; it is not documented as a
+  way to stop disk motion.
+- The `FDS emulation attempt and questions` thread states that disk reading
+  position advances even when disk IRQs are disabled. The bytes normally
+  crossed during that disabled interval are CRC bytes, gap bytes, and the
+  one-bit block-start mark.
+- The same thread gives typical byte timing around 149 CPU cycles, describes
+  gap-end detection via a single one bit, and notes that after CRC handling the
+  adapter continues transferring bytes even inside the gap.
+- `FDS disk format` documents physical gaps and CRCs that are absent from
+  common `.FDS` images. Emulators therefore have to reconstruct timing-visible
+  gap/CRC phases around the 65500-byte archival image.
+- `FDS BIOS` recommends that programs disable NMIs before disk access, for
+  example by calling `VINTWait`, to avoid races during disk accesses. This is
+  guidance for callers around a disk transaction, not proof that every
+  low-level data transfer routine can safely add an extra VBlank wait before
+  returning to a custom loader.
+
+Open emulator implementation evidence:
+
+- Nestopia models FDS as an M2-clocked unit. `Timer::M2::Update()` catches the
+  FDS unit up to the current CPU cycle count; FDS register handlers call
+  `Update()` before acting on `$4024`, `$4025`, `$4030`, `$4031`, and `$4032`.
+  `Fds::Unit::Drive::Advance()` advances the head and disk data position before
+  deciding whether a disk IRQ should be generated. The IRQ enable bit controls
+  signalling, not stream movement.
+- Nestopia's drive model gives the initial gap, inter-block gap, byte period,
+  motor delay, and rewind delay explicit timing constants, and it infers the
+  next block length from block type 1/2/3/4 as the stream passes through the
+  reconstructed side.
+- Mesen2 models FDS in `Fds::ProcessCpuClock()`: every CPU clock it advances
+  delay counters; when the byte delay reaches zero, it reads or writes the
+  current disk byte, updates CRC/gap state, optionally sets transfer-complete
+  and IRQ status, then increments `_diskPosition`. Reads from `$4030` or `$4031`
+  clear transfer/IRQ state; they do not rewind or pause `_diskPosition`.
+- Mesen2's `FdsLoader::AddGaps()` reconstructs a 28300-bit initial gap, a
+  976-bit inter-block gap, and CRC bytes around ordinary `.FDS` block data.
+- puNES uses an every-cycle FDS hook and a `cycles_8bit_delay` derived from a
+  96400 bit/s disk rate, with comments citing roughly 147-150 CPU cycles per
+  byte. Its scan loop reads `data[disk_position]`, sets transfer/IRQ state when
+  appropriate, increments `disk_position`, and reloads the byte delay.
+- FCEUX is less useful as a timing oracle because its current FDS core is a
+  block-oriented compatibility model: `$4031` reads advance an abstract
+  block-relative address and `$4025` transitions between block phases. Treat it
+  as corroborating block/file semantics, not as evidence against the
+  cycle-driven stream model used by Nestopia, Mesen2, and puNES.
+
+Compatibility implication:
+
+- A public low-level VRAM `LoadData`/`ReadData` path must not add a VBlank wait
+  after consuming a disk data block if the caller may immediately continue
+  scanning the next block header. One NTSC frame is long enough for the
+  emulated drive to advance by hundreds of disk bytes, easily past CRC/gap and
+  into or beyond the next block.
+- The implementation may restore PPUCTRL/PPUSCROLL/PPUMASK state after a VRAM
+  disk transfer, but that restoration must be a direct register restore rather
+  than a `VINTWait`-style delay. This is an interpretation from public hardware
+  notes plus emulator source, and should remain documented as such.
+- This matches the observed Doki side-B behavior: the custom loader expects to
+  continue across consecutive block-3/block-4 pairs, including the hidden
+  `DUMMY-DT` pair. Losing stream alignment after a VRAM file turns the next
+  block probe into a premature end/misalignment error (`ERR 28`).
+
+## Sources
+
+- https://www.nesdev.org/wiki/FDS_BIOS
+- https://www.nesdev.org/wiki/Family_Computer_Disk_System
+- https://www.nesdev.org/wiki/FDS_disk_format
+- https://www.nesdev.org/wiki/User:TakuikaNinja/Programming_the_FDS
+- https://forums.nesdev.org/viewtopic.php?t=8712
+- https://forums.nesdev.org/viewtopic.php?t=18777
+- https://forums.nesdev.org/viewtopic.php?t=24894
+- https://github.com/0ldsk00l/nestopia/blob/4470a2e99199d8010322eef4bf680fb3760f6eda/source/core/NstFds.cpp
+- https://github.com/0ldsk00l/nestopia/blob/4470a2e99199d8010322eef4bf680fb3760f6eda/source/core/NstTimer.hpp
+- https://github.com/SourMesen/Mesen2/blob/master/Core/NES/Mappers/FDS/Fds.cpp
+- https://github.com/SourMesen/Mesen2/blob/master/Core/NES/Loaders/FdsLoader.cpp
+- https://github.com/punesemu/puNES/blob/master/src/core/mappers/mapper_FDS.c
+- https://github.com/punesemu/puNES/blob/master/src/core/fds.h
+- https://github.com/TASEmulators/fceux/blob/master/src/fds.cpp

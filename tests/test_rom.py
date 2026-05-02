@@ -209,6 +209,7 @@ class DiskReadMemory(TracingMemory):
         super().__init__([0x4025, *trace_addresses])
         self.stream = list(stream)
         self.reads = []
+        self[0x4033] = 0x80
 
     def __getitem__(self, key):
         if isinstance(key, slice):
@@ -221,6 +222,37 @@ class DiskReadMemory(TracingMemory):
             if not self.stream:
                 return 0x00
             return self.stream.pop(0) & 0xFF
+        return super().__getitem__(key)
+
+
+class EndOfHeadAfterStreamDiskReadMemory(DiskReadMemory):
+    def __getitem__(self, key):
+        if isinstance(key, slice):
+            return super().__getitem__(key)
+        if key == 0x4030:
+            self.reads.append(key)
+            return 0x80 if self.stream else 0x40
+        return super().__getitem__(key)
+
+
+class InitiallyUnreadyDiskReadMemory(DiskReadMemory):
+    def __init__(self, stream, unready_reads=2, trace_addresses=()):
+        super().__init__(stream, trace_addresses)
+        self.unready_reads = unready_reads
+        self.drive_status_reads = 0
+
+    def __getitem__(self, key):
+        if isinstance(key, slice):
+            return super().__getitem__(key)
+        if key == 0x4030:
+            self.reads.append(key)
+            return 0x00 if self.unready_reads else 0x80
+        if key == 0x4032:
+            self.drive_status_reads += 1
+            if self.unready_reads:
+                self.unready_reads -= 1
+                return 0x02
+            return 0x00
         return super().__getitem__(key)
 
 
@@ -267,6 +299,20 @@ class PpuStatusTraceDiskReadMemory(DiskReadMemory):
             if key in self.trace_addresses:
                 self.events.append(("write", key, value))
         super().__setitem__(key, value)
+
+
+class NoVblankAfterFirstPpuStatusDiskReadMemory(PpuStatusTraceDiskReadMemory):
+    def __init__(self, stream, trace_addresses=()):
+        super().__init__(stream, trace_addresses)
+        self.ppu_status_reads = 0
+
+    def __getitem__(self, key):
+        if not isinstance(key, slice) and key == 0x2002:
+            value = 0x80 if self.ppu_status_reads == 0 else 0x00
+            self.ppu_status_reads += 1
+            self.events.append(("read", key, value))
+            return value
+        return super().__getitem__(key)
 
 
 class JoypadMemory(list):
@@ -510,26 +556,93 @@ class CpuRoutineTests(unittest.TestCase):
         self.assertEqual(memory[0x000B], 0x13)
 
     def test_file_match_test_matches_explicit_file_id(self):
+        memory = DiskReadMemory(
+            [0x00, 0x04] + [0x00] * 8 + [0x34, 0x12, 0x78, 0x56, 0x01] + [0x91, 0x88]
+        )
+
         def setup(mpu, memory):
             memory[0x0002] = 0x00
             memory[0x0003] = 0x04
-            memory[0x0007] = 0x04
             memory[0x000E] = 0x02
+            memory[0x00FA] = 0x04
             memory[0x0400:0x0404] = [0x02, 0x03, 0x04, 0xFF]
 
-        _, memory = run_subroutine(self.rom, self.labels["FileMatchTest"], setup)
+        mpu, memory = run_subroutine_with_memory(
+            self.rom,
+            self.labels["FileMatchTest"],
+            memory,
+            setup,
+        )
+        self.assertEqual(mpu.a, 0x00)
+        self.assertEqual(memory[0x0007], 0x04)
+        self.assertEqual(memory[0x000A], 0x34)
+        self.assertEqual(memory[0x000B], 0x12)
+        self.assertEqual(memory[0x0004], 0x78)
+        self.assertEqual(memory[0x0005], 0x56)
+        self.assertEqual(memory[0x000D], 0x01)
         self.assertEqual(memory[0x0009], 0x00)
         self.assertEqual(memory[0x000E], 0x03)
 
-    def test_file_match_test_rejects_missing_file_id(self):
+    def test_check_block_type_then_file_match_test_reads_current_header(self):
+        memory = DiskReadMemory(
+            [0x03, 0x00, 0x04] + [0x00] * 8 + [0x34, 0x12, 0x78, 0x56, 0x01] + [0x91, 0x88]
+        )
+        program = [
+            0xA9, 0x03,              # LDA #3
+            0x20,
+            self.labels["CheckBlockType"] & 0xFF,
+            self.labels["CheckBlockType"] >> 8,
+            0xD0, 0x03,              # BNE finish
+            0x20,
+            self.labels["FileMatchTest"] & 0xFF,
+            self.labels["FileMatchTest"] >> 8,
+            0x8D, 0x00, 0x03,        # finish: STA $0300
+            0xA5, 0x09,              # LDA $09
+            0x8D, 0x01, 0x03,        # STA $0301
+            0xA5, 0x0E,              # LDA $0E
+            0x8D, 0x02, 0x03,        # STA $0302
+            0x4C, 0x00, 0x91,
+        ]
+
         def setup(mpu, memory):
             memory[0x0002] = 0x00
             memory[0x0003] = 0x04
-            memory[0x0007] = 0x05
             memory[0x000E] = 0x02
+            memory[0x00FA] = 0x04
+            memory[0x0400:0x0404] = [0x02, 0x03, 0x04, 0xFF]
+            memory[0x9000:0x9000 + len(program)] = program
+
+        _, memory = run_program_with_memory(
+            self.rom,
+            0x9000,
+            0x9100,
+            memory,
+            setup,
+        )
+        self.assertEqual(memory[0x0300], 0x00)
+        self.assertEqual(memory[0x0007], 0x04)
+        self.assertEqual(memory[0x0301], 0x00)
+        self.assertEqual(memory[0x0302], 0x03)
+
+    def test_file_match_test_rejects_missing_file_id(self):
+        memory = DiskReadMemory(
+            [0x00, 0x05] + [0x00] * 8 + [0x34, 0x12, 0x01, 0x00, 0x00] + [0x91, 0x88]
+        )
+
+        def setup(mpu, memory):
+            memory[0x0002] = 0x00
+            memory[0x0003] = 0x04
+            memory[0x000E] = 0x02
+            memory[0x00FA] = 0x04
             memory[0x0400:0x0404] = [0x02, 0x03, 0x04, 0xFF]
 
-        _, memory = run_subroutine(self.rom, self.labels["FileMatchTest"], setup)
+        mpu, memory = run_subroutine_with_memory(
+            self.rom,
+            self.labels["FileMatchTest"],
+            memory,
+            setup,
+        )
+        self.assertEqual(memory[0x0007], 0x05)
         self.assertEqual(memory[0x0009], 0xFF)
         self.assertEqual(memory[0x000E], 0x02)
 
@@ -571,15 +684,26 @@ class CpuRoutineTests(unittest.TestCase):
         self.assertEqual(memory[0x00F7], 0x08)
 
     def test_file_match_test_matches_boot_file_id(self):
+        memory = DiskReadMemory(
+            [0x00, 0x03] + [0x00] * 8 + [0x34, 0x12, 0x01, 0x00, 0x00] + [0x91, 0x88]
+        )
+
         def setup(mpu, memory):
             memory[0x0002] = 0x00
             memory[0x0003] = 0x04
-            memory[0x0007] = 0x03
             memory[0x0008] = 0x03
             memory[0x000E] = 0x02
+            memory[0x00FA] = 0x04
             memory[0x0400] = 0xFF
 
-        _, memory = run_subroutine(self.rom, self.labels["FileMatchTest"], setup)
+        mpu, memory = run_subroutine_with_memory(
+            self.rom,
+            self.labels["FileMatchTest"],
+            memory,
+            setup,
+        )
+        self.assertEqual(mpu.a, 0x00)
+        self.assertEqual(memory[0x0007], 0x03)
         self.assertEqual(memory[0x0009], 0x00)
         self.assertEqual(memory[0x000E], 0x03)
 
@@ -621,6 +745,48 @@ class CpuRoutineTests(unittest.TestCase):
         self.assertEqual(mpu.a, 0x40)
         self.assertEqual(mpu.y, 0x01)
         self.assertEqual(memory[0x6000], 0xA5)
+
+    def test_load_files_ignores_hidden_file_beyond_reported_count(self):
+        disk_id = [0x01, 0x54, 0x53, 0x54, 0x20, 0x00, 0x01, 0x00, 0x00, 0x00]
+        signature = [0x2A, 0x4E, 0x49, 0x4E, 0x54, 0x45, 0x4E, 0x44, 0x4F, 0x2D, 0x48, 0x56, 0x43, 0x2A]
+        stream = (
+            [0x01] + signature + disk_id + [0x03] + [0x00] * 30 + [0x91, 0x88] +
+            [0x02, 0x01, 0x91, 0x88] +
+            [0x03, 0x00, 0x07] + [0x00] * 8 + [0x00, 0x60, 0x01, 0x00, 0x00] + [0x91, 0x88] +
+            [0x04, 0xA5, 0x91, 0x88] +
+            [0x03, 0x01, 0x08] + [0x00] * 8 + [0x01, 0x60, 0x06, 0x00, 0x00] + [0x91, 0x88] +
+            [0x04, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x91, 0x88]
+        )
+        memory = RetryDiskReadMemory([stream, stream])
+        program = [
+            0x20,
+            self.labels["LoadFiles"] & 0xFF,
+            self.labels["LoadFiles"] >> 8,
+            0x00,
+            0x04,
+            0x20,
+            0x04,
+        ]
+
+        def setup(_, memory):
+            memory[0x00FA] = 0x2E
+            memory[0x4032] = 0x00
+            memory[0x4033] = 0x80
+            memory[0x0400:0x040A] = disk_id
+            memory[0x0420:0x0422] = [0x08, 0xFF]
+            memory[0x8000:0x8000 + len(program)] = program
+
+        mpu, memory = run_program_with_memory(
+            self.rom,
+            0x8000,
+            0x8007,
+            memory,
+            setup,
+            max_steps=30000,
+        )
+        self.assertEqual(mpu.a, 0x40)
+        self.assertEqual(mpu.y, 0x00)
+        self.assertEqual(memory[0x6000:0x6002], [0x00, 0x00])
 
     def test_reset_initializes_nmi_action_before_loading_boot_files(self):
         def setup(_, memory):
@@ -1207,7 +1373,7 @@ class CpuRoutineTests(unittest.TestCase):
         disk_id = [0x01, 0x5A, 0x45, 0x4C, 0x20, 0x00, 0x01, 0x00, 0x00, 0x00]
         signature = [0x2A, 0x4E, 0x49, 0x4E, 0x54, 0x45, 0x4E, 0x44, 0x4F, 0x2D, 0x48, 0x56, 0x43, 0x2A]
         stream = [0x00, 0x80, 0x01] + signature + disk_id + [0x03] + [0x00] * 30 + [0x91, 0x88]
-        memory = DiskReadMemory(stream)
+        memory = EndOfHeadAfterStreamDiskReadMemory(stream)
 
         def setup(_, memory):
             memory[0x00FA] = 0x2D
@@ -1223,6 +1389,29 @@ class CpuRoutineTests(unittest.TestCase):
         )
         self.assertEqual(mpu.a, 0x00)
         self.assertEqual(memory[0x0008], 0x03)
+
+    def test_check_disk_header_starts_motor_and_waits_for_ready(self):
+        disk_id = [0x01, 0x5A, 0x45, 0x4C, 0x20, 0x00, 0x01, 0x00, 0x00, 0x00]
+        signature = [0x2A, 0x4E, 0x49, 0x4E, 0x54, 0x45, 0x4E, 0x44, 0x4F, 0x2D, 0x48, 0x56, 0x43, 0x2A]
+        stream = [0x00, 0x80, 0x01] + signature + disk_id + [0x03] + [0x00] * 30 + [0x91, 0x88]
+        memory = InitiallyUnreadyDiskReadMemory(stream, unready_reads=3)
+
+        def setup(_, memory):
+            memory[0x00FA] = 0x2E
+            memory[0x0000] = 0x00
+            memory[0x0001] = 0x04
+            memory[0x0400:0x040A] = disk_id
+            memory[0x4033] = 0x80
+
+        mpu, memory = run_subroutine_with_memory(
+            self.rom,
+            self.labels["CheckDiskHeader"],
+            memory,
+            setup,
+        )
+        self.assertEqual(mpu.a, 0x00)
+        self.assertGreater(memory.drive_status_reads, 3)
+        self.assertIn((0x4025, 0x2D), memory.writes)
 
     def test_load_files_retries_once_before_returning_an_error(self):
         disk_id = [0x01, 0x54, 0x53, 0x54, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00]
@@ -1543,6 +1732,182 @@ class CpuRoutineTests(unittest.TestCase):
         self.assertTrue(memory.ppuctrl_write_i_flags)
         self.assertTrue(memory.ppuctrl_write_i_flags[-1])
 
+    def test_load_data_checks_data_block_type_before_reading_payload(self):
+        memory = DiskReadMemory([0x04, 0x11, 0x22, 0x91, 0x88])
+
+        def setup(_, memory):
+            memory[0x0004] = 0x02
+            memory[0x0005] = 0x00
+            memory[0x0009] = 0x00
+            memory[0x000A] = 0x00
+            memory[0x000B] = 0x60
+            memory[0x000D] = 0x00
+            memory[0x00FA] = 0x04
+
+        mpu, memory = run_subroutine_with_memory(
+            self.rom,
+            self.labels["LoadData"],
+            memory,
+            setup,
+        )
+
+        self.assertEqual(mpu.a, 0x00)
+        self.assertEqual(memory[0x6000:0x6002], [0x11, 0x22])
+
+    def test_load_data_vram_returns_without_waiting_for_vblank_after_disk_read(self):
+        memory = NoVblankAfterFirstPpuStatusDiskReadMemory(
+            [0x04, 0x11, 0x22, 0x91, 0x88],
+            trace_addresses=[0x2000, 0x2001, 0x2005, 0x2006, 0x2007],
+        )
+
+        def setup(_, memory):
+            memory[0x0004] = 0x02
+            memory[0x0005] = 0x00
+            memory[0x0009] = 0x00
+            memory[0x000A] = 0x00
+            memory[0x000B] = 0x20
+            memory[0x000D] = 0x01
+            memory[0x00FA] = 0x04
+            memory[0x00FC] = 0x56
+            memory[0x00FD] = 0x34
+            memory[0x00FE] = 0x1E
+            memory[0x00FF] = 0xB4
+            memory[0x2000] = 0xB4
+            memory[0x2001] = 0x1E
+
+        mpu, memory = run_subroutine_with_memory(
+            self.rom,
+            self.labels["LoadData"],
+            memory,
+            setup,
+            max_steps=5000,
+        )
+
+        self.assertEqual(mpu.a, 0x00)
+        self.assertEqual(memory.ppu_status_reads, 2)
+        self.assertIn((0x2001, 0x1E), memory.writes)
+        self.assertEqual(
+            [event for event in memory.events if event[0] == "write" and event[1] == 0x2007],
+            [("write", 0x2007, 0x11), ("write", 0x2007, 0x22)],
+        )
+
+    def test_low_level_loader_can_read_hidden_file_after_reported_count(self):
+        disk_id = [0x01, 0x54, 0x53, 0x54, 0x20, 0x00, 0x01, 0x00, 0x00, 0x00]
+        signature = [0x2A, 0x4E, 0x49, 0x4E, 0x54, 0x45, 0x4E, 0x44, 0x4F, 0x2D, 0x48, 0x56, 0x43, 0x2A]
+        stream = (
+            [0x01] + signature + disk_id + [0x03] + [0x00] * 30 + [0x91, 0x88] +
+            [0x02, 0x01, 0x91, 0x88] +
+            [0x03, 0x00, 0x07] + [0x00] * 8 + [0x00, 0x60, 0x01, 0x00, 0x00] + [0x91, 0x88] +
+            [0x04, 0xA5, 0x91, 0x88] +
+            [0x03, 0x01, 0x08] + [0x00] * 8 + [0x01, 0x60, 0x06, 0x00, 0x00] + [0x91, 0x88] +
+            [0x04, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x91, 0x88]
+        )
+        memory = EndOfHeadAfterStreamDiskReadMemory(stream)
+        program = [
+            0xA9, 0x00,              # LDA #0
+            0x85, 0x0E,              # STA $0E
+            0xA9, 0x00,              # LDA #<disk_id
+            0x85, 0x00,              # STA $00
+            0xA9, 0x04,              # LDA #>disk_id
+            0x85, 0x01,              # STA $01
+            0xA9, 0x20,              # LDA #<file_list
+            0x85, 0x02,              # STA $02
+            0xA9, 0x04,              # LDA #>file_list
+            0x85, 0x03,              # STA $03
+            0x20,
+            self.labels["CheckDiskHeader"] & 0xFF,
+            self.labels["CheckDiskHeader"] >> 8,
+            0x20,
+            self.labels["GetNumFiles"] & 0xFF,
+            self.labels["GetNumFiles"] >> 8,
+            0xA9, 0x02,              # LDA #2
+            0x85, 0x06,              # STA $06
+            0xA9, 0x03,              # loop: LDA #3
+            0x20,
+            self.labels["CheckBlockType"] & 0xFF,
+            self.labels["CheckBlockType"] >> 8,
+            0x20,
+            self.labels["FileMatchTest"] & 0xFF,
+            self.labels["FileMatchTest"] >> 8,
+            0x20,
+            self.labels["LoadData"] & 0xFF,
+            self.labels["LoadData"] >> 8,
+            0xC6, 0x06,              # DEC $06
+            0xD0, 0xF1,              # BNE loop
+            0x20,
+            self.labels["XferDone"] & 0xFF,
+            self.labels["XferDone"] >> 8,
+            0x8D, 0x00, 0x03,        # finish: STA $0300
+            0xA5, 0x0E,              # LDA $0E
+            0x8D, 0x01, 0x03,        # STA $0301
+            0x4C, 0x00, 0x91,
+        ]
+
+        def setup(_, memory):
+            memory[0x00FA] = 0x2E
+            memory[0x0400:0x040A] = disk_id
+            memory[0x0420:0x0423] = [0x07, 0x08, 0xFF]
+            memory[0x9000:0x9000 + len(program)] = program
+
+        _, memory = run_program_with_memory(self.rom, 0x9000, 0x9100, memory, setup, max_steps=80000)
+
+        self.assertEqual(memory[0x0300], 0x00)
+        self.assertEqual(memory[0x0301], 0x02)
+        self.assertEqual(memory[0x6000], 0xA5)
+        self.assertEqual(memory[0x6001:0x6007], [0x10, 0x11, 0x12, 0x13, 0x14, 0x15])
+
+    def test_read_data_reports_eof_before_storing_missing_ram_byte(self):
+        memory = EndOfHeadAfterStreamDiskReadMemory([0x11])
+
+        def setup(_, memory):
+            memory[0x0004] = 0x02
+            memory[0x0005] = 0x00
+            memory[0x0009] = 0x00
+            memory[0x000A] = 0x00
+            memory[0x000B] = 0x60
+            memory[0x000D] = 0x00
+            memory[0x00FA] = 0x04
+
+        mpu, memory = run_subroutine_with_memory(
+            self.rom,
+            self.labels["ReadData"],
+            memory,
+            setup,
+        )
+
+        self.assertEqual(mpu.a, 0x28)
+        self.assertEqual(memory[0x6000:0x6002], [0x11, 0x00])
+
+    def test_end_of_block_read_reports_eof_when_crc_byte_missing(self):
+        memory = EndOfHeadAfterStreamDiskReadMemory([0x91])
+
+        def setup(_, memory):
+            memory[0x00FA] = 0x04
+
+        mpu, _ = run_subroutine_with_memory(
+            self.rom,
+            self.labels["EndOfBlockRead"],
+            memory,
+            setup,
+        )
+
+        self.assertEqual(mpu.a, 0x28)
+
+    def test_xfer_done_ignores_end_of_head_after_completed_read(self):
+        memory = EndOfHeadAfterStreamDiskReadMemory([])
+
+        def setup(_, memory):
+            memory[0x00FA] = 0x04
+
+        mpu, _ = run_subroutine_with_memory(
+            self.rom,
+            self.labels["XferDone"],
+            memory,
+            setup,
+        )
+
+        self.assertEqual(mpu.a, 0x00)
+
     def test_read_data_to_vram_forces_ppu_increment_one(self):
         memory = DiskReadMemory([0x11, 0x22, 0x91, 0x88], trace_addresses=[0x2000, 0x2006, 0x2007])
 
@@ -1614,7 +1979,7 @@ class CpuRoutineTests(unittest.TestCase):
         ])
         self.assertEqual([value for address, value in memory.writes if address == 0x2007], [0x11, 0x22])
 
-    def test_read_data_to_vram_waits_for_vblank_after_block_trailer_before_rendering(self):
+    def test_read_data_to_vram_restores_rendering_without_waiting_after_block_trailer(self):
         memory = PpuStatusTraceDiskReadMemory(
             [0x11, 0x22, 0x91, 0x88],
             trace_addresses=[0x2000, 0x2001, 0x2005, 0x2006, 0x2007],
@@ -1649,16 +2014,56 @@ class CpuRoutineTests(unittest.TestCase):
             index for index, event in enumerate(memory.events)
             if event[0] == "write" and event[1] == 0x4025
         )
-        vblank_read = next(
-            index for index, event in enumerate(memory.events)
-            if event == ("read", 0x2002, 0x80)
-        )
         rendering_restore = next(
             index for index, event in enumerate(memory.events)
             if event == ("write", 0x2001, 0x1E)
         )
-        self.assertLess(last_block_trailer_write, vblank_read)
-        self.assertLess(vblank_read, rendering_restore)
+        self.assertLess(last_block_trailer_write, rendering_restore)
+        self.assertNotIn(("read", 0x2002, 0x80), memory.events)
+
+    def test_read_data_to_vram_restores_ppu_before_reenabling_irqs(self):
+        memory = InterruptGuardDiskReadMemory(
+            [0x04, 0x11, 0x22, 0x91, 0x88],
+            trace_addresses=[0x2000, 0x2001, 0x2005, 0x2006, 0x2007],
+        )
+        program = [
+            0x58,                    # CLI
+            0xA9, 0x04,              # LDA #$04
+            0x20,
+            self.labels["CheckBlockType"] & 0xFF,
+            self.labels["CheckBlockType"] >> 8,
+            0x20,
+            self.labels["ReadData"] & 0xFF,
+            self.labels["ReadData"] >> 8,
+            0x08,                    # PHP
+            0x68,                    # PLA
+            0x8D, 0x00, 0x03,        # STA $0300
+            0x4C, 0x00, 0x91,
+        ]
+
+        def setup(_, memory):
+            memory[0x9000:0x9000 + len(program)] = program
+            memory[0x0004] = 0x02
+            memory[0x0005] = 0x00
+            memory[0x0009] = 0x00
+            memory[0x000A] = 0x00
+            memory[0x000B] = 0x20
+            memory[0x000D] = 0x01
+            memory[0x00FA] = 0x04
+            memory[0x00FF] = 0xB4
+            memory[0x2000] = 0xB4
+            memory[0x00FE] = 0x1E
+            memory[0x2001] = 0x1E
+            memory[0x00FD] = 0x34
+            memory[0x00FC] = 0x56
+            memory[0x2002] = 0x80
+            memory.writes.clear()
+
+        _, memory = run_program_with_memory(self.rom, 0x9000, 0x9100, memory, setup)
+
+        self.assertEqual(memory[0x0300] & 0x04, 0x00)
+        self.assertTrue(memory.ppuctrl_write_i_flags)
+        self.assertTrue(memory.ppuctrl_write_i_flags[-1])
 
     def test_save_data_from_vram_preserves_ppuctrl_shadow(self):
         memory = DiskReadMemory([0x91, 0x88], trace_addresses=[0x2000, 0x2006])
@@ -1853,6 +2258,160 @@ class CpuRoutineTests(unittest.TestCase):
         )
         self.assertEqual(mpu.a, 0x28)
         self.assertGreater(memory.drive_status_reads, 0)
+
+    def test_check_block_type_returns_disk_missing_from_xfer_byte(self):
+        memory = StalledDiskTransferMemory(drive_status=0x01)
+
+        def setup(mpu, memory):
+            memory[0x00FA] = 0x04
+            mpu.a = 0x01
+
+        mpu, memory = run_subroutine_with_memory(
+            self.rom,
+            self.labels["CheckBlockType"],
+            memory,
+            setup,
+            max_steps=300,
+        )
+        self.assertEqual(mpu.a, 0x01)
+        self.assertGreater(memory.drive_status_reads, 0)
+
+    def test_write_block_type_returns_disk_missing_from_xfer_byte(self):
+        memory = StalledDiskTransferMemory(drive_status=0x01)
+
+        def setup(mpu, memory):
+            mpu.p &= ~0x04
+            memory[0x00FA] = 0x00
+            mpu.a = 0x02
+
+        mpu, memory = run_subroutine_with_memory(
+            self.rom,
+            self.labels["WriteBlockType"],
+            memory,
+            setup,
+            max_steps=300,
+        )
+        self.assertEqual(mpu.a, 0x01)
+        self.assertEqual(mpu.p & 0x04, 0x00)
+        self.assertGreater(memory.drive_status_reads, 0)
+
+    def test_check_disk_header_reports_eof_inside_signature(self):
+        signature_prefix = [0x2A, 0x4E, 0x49]
+        memory = EndOfHeadAfterStreamDiskReadMemory([0x01] + signature_prefix)
+
+        def setup(_, memory):
+            memory[0x00FA] = 0x04
+            memory[0x0000] = 0x00
+            memory[0x0001] = 0x04
+
+        mpu, _ = run_subroutine_with_memory(
+            self.rom,
+            self.labels["CheckDiskHeader"],
+            memory,
+            setup,
+        )
+        self.assertEqual(mpu.a, 0x28)
+
+    def test_check_disk_header_reports_eof_inside_disk_id(self):
+        signature = [0x2A, 0x4E, 0x49, 0x4E, 0x54, 0x45, 0x4E, 0x44, 0x4F, 0x2D, 0x48, 0x56, 0x43, 0x2A]
+        memory = EndOfHeadAfterStreamDiskReadMemory([0x01] + signature)
+
+        def setup(_, memory):
+            memory[0x00FA] = 0x04
+            memory[0x0000] = 0x00
+            memory[0x0001] = 0x04
+            memory[0x0400:0x040A] = [0x01, 0x54, 0x53, 0x54, 0x20, 0x00, 0x01, 0x00, 0x00, 0x00]
+
+        mpu, _ = run_subroutine_with_memory(
+            self.rom,
+            self.labels["CheckDiskHeader"],
+            memory,
+            setup,
+        )
+        self.assertEqual(mpu.a, 0x28)
+
+    def test_low_level_read_keeps_cpu_irqs_masked_until_block_end(self):
+        memory = DiskReadMemory([0x01, 0x91, 0x88], trace_addresses=[0x4025])
+        program = [
+            0x58,                    # CLI
+            0xA9, 0x01,              # LDA #$01
+            0x20,
+            self.labels["CheckBlockType"] & 0xFF,
+            self.labels["CheckBlockType"] >> 8,
+            0x08,                    # PHP
+            0x68,                    # PLA
+            0x8D, 0x00, 0x03,        # STA $0300
+            0x20,
+            self.labels["EndOfBlockRead"] & 0xFF,
+            self.labels["EndOfBlockRead"] >> 8,
+            0x8D, 0x02, 0x03,        # STA $0302
+            0x08,                    # PHP
+            0x68,                    # PLA
+            0x8D, 0x01, 0x03,        # STA $0301
+            0x4C, 0x00, 0x91,
+        ]
+
+        def setup(_, memory):
+            memory[0x9000:0x9000 + len(program)] = program
+            memory[0x00FA] = 0x2D
+
+        _, memory = run_program_with_memory(self.rom, 0x9000, 0x9100, memory, setup)
+
+        self.assertNotEqual(memory[0x0300] & 0x04, 0x00)
+        self.assertEqual(memory[0x0301] & 0x04, 0x00)
+        self.assertEqual(memory[0x0302], 0x00)
+        transfer_writes = [
+            value for address, value in memory.writes
+            if address == 0x4025 and value & 0x01
+        ]
+        self.assertTrue(transfer_writes)
+        self.assertTrue(any(value & 0x80 for value in transfer_writes))
+
+    def test_low_level_read_does_not_use_stack_page_as_fixed_scratch(self):
+        memory = DiskReadMemory([0x01, 0x91, 0x88])
+        program = [
+            0xA9, 0x01,
+            0x20,
+            self.labels["CheckBlockType"] & 0xFF,
+            self.labels["CheckBlockType"] >> 8,
+            0x20,
+            self.labels["EndOfBlockRead"] & 0xFF,
+            self.labels["EndOfBlockRead"] >> 8,
+            0x4C, 0x00, 0x91,
+        ]
+
+        def setup(_, memory):
+            memory[0x9000:0x9000 + len(program)] = program
+            memory[0x00FA] = 0x2D
+            memory[0x0104] = 0xA5
+
+        _, memory = run_program_with_memory(self.rom, 0x9000, 0x9100, memory, setup)
+
+        self.assertEqual(memory[0x0104], 0xA5)
+
+    def test_check_block_type_restores_cpu_irq_state_on_error(self):
+        memory = DiskReadMemory([0x00, 0x80, 0x01], trace_addresses=[0x4025])
+        program = [
+            0x58,                    # CLI
+            0xA9, 0x02,              # LDA #$02
+            0x20,
+            self.labels["CheckBlockType"] & 0xFF,
+            self.labels["CheckBlockType"] >> 8,
+            0x8D, 0x00, 0x03,        # STA $0300
+            0x08,                    # PHP
+            0x68,                    # PLA
+            0x8D, 0x01, 0x03,        # STA $0301
+            0x4C, 0x00, 0x91,
+        ]
+
+        def setup(_, memory):
+            memory[0x9000:0x9000 + len(program)] = program
+            memory[0x00FA] = 0x2D
+
+        _, memory = run_program_with_memory(self.rom, 0x9000, 0x9100, memory, setup)
+
+        self.assertEqual(memory[0x0300], 0x23)
+        self.assertEqual(memory[0x0301] & 0x04, 0x00)
 
     def test_xfer_byte_write_accepts_nesdev_byte_transfer_flag(self):
         def setup(mpu, memory):

@@ -448,12 +448,67 @@ StartMotor:
 INCLUDE vramstructwrite_impl.asm
 INCLUDE loadtileset_impl.asm
 
+; Restore full PPU state after ordinary RAM<->VRAM helper routines.
+;
+; This helper intentionally waits for VBlank before rewriting scroll and
+; rendering state. For non-disk VRAM APIs that is the conservative choice:
+; restoring PPUSCROLL/PPUCTRL/PPUMASK mid-frame can produce visible tearing, and
+; there is no moving external data stream that can be lost while waiting.
+;
+; Do not reuse this helper for disk block reads into VRAM. While the CPU waits
+; for VBlank, the FDS drive can continue moving through CRC bytes, gaps, and the
+; next block-start mark. See RestorePpuStateAfterDiskVram below.
 RestorePpuStateAfterVram:
 	LDA $0F
 	STA ZP_PPUCTRL
 @waitForVblank:
 	LDA PPUSTATUS ; wait for a safe point and reset PPU's "w" register to 0
 	BPL @waitForVblank
+	LDA ZP_PPUSCROLL1
+	STA PPUSCROLL
+	LDA ZP_PPUSCROLL2
+	STA PPUSCROLL
+	LDA $0F
+	STA PPUCTRL
+	LDA $0D
+	STA ZP_PPUMASK
+	STA PPUMASK
+	RTS
+
+; Restore full PPU state after a disk data block was loaded into VRAM.
+;
+; This is deliberately almost the same register sequence as
+; RestorePpuStateAfterVram, but without the VBlank polling loop. The difference
+; is essential for low-level disk loaders:
+;
+; - Reading PPUSTATUS once is still required because it resets the PPU write
+;   latch ("w") before the two PPUSCROLL writes.
+; - Waiting for PPUSTATUS.7 would add up to one full frame of delay.
+; - During that delay the disk adapter/drive stream is not paused by the CPU.
+;   $4030/$4031 service transfer flags and IRQ state; they do not rewind or
+;   hold the disk head at the next block.
+; - Games can chain low-level FileMatchTest/LoadData/CheckBlockType calls while
+;   the motor is running. Doki Doki Panic side B is the publicly documented
+;   compatibility case: its loader continues past the declared file count to
+;   include the hidden DUMMY-DT block pair. If this routine waits for VBlank,
+;   the stream can advance past the next block header and the game reports
+;   ERR 28.
+;
+; The caller keeps CPU IRQs masked while this runs. This routine only restores
+; the mirrored PPU state:
+;
+; - $0F contains the caller-visible PPUCTRL value saved by ReadDataToVram.
+; - $0D contains the caller-visible PPUMASK value saved by ReadDataToVram.
+; - ZP_PPUSCROLL1/ZP_PPUSCROLL2 hold the scroll pair to rewrite after
+;   PPUSTATUS resets the latch.
+;
+; Tradeoff: rendering can be re-enabled outside VBlank. That is preferable for
+; this path because a brief visual timing difference is less harmful than
+; losing disk-stream alignment and failing the load.
+RestorePpuStateAfterDiskVram:
+	LDA $0F
+	STA ZP_PPUCTRL
+	LDA PPUSTATUS ; reset PPU's "w" register to 0 without waiting
 	LDA ZP_PPUSCROLL1
 	STA PPUSCROLL
 	LDA ZP_PPUSCROLL2
