@@ -422,6 +422,16 @@ class RetryDiskReadMemory(DiskReadMemory):
                 self.stopped = False
 
 
+class RetryEndOfHeadAfterStreamDiskReadMemory(RetryDiskReadMemory):
+    def __getitem__(self, key):
+        if isinstance(key, slice):
+            return super().__getitem__(key)
+        if key == 0x4030:
+            self.reads.append(key)
+            return 0x80 if self.stream else 0x40
+        return super().__getitem__(key)
+
+
 class MotorRestartDiskReadMemory(DiskReadMemory):
     def __init__(self, reset_stream, current_stream, trace_addresses=()):
         super().__init__(current_stream, trace_addresses)
@@ -719,7 +729,7 @@ class CpuRoutineTests(unittest.TestCase):
         file_header = [0x03, 0x00, 0x02] + [0x00] * 8 + [0x00, 0x60, 0x01, 0x00, 0x00] + [0x91, 0x88]
         file_data = [0x04, 0xA5, 0x91, 0x88]
         stream = disk_header + file_amount + file_header + file_data
-        memory = RetryDiskReadMemory([stream, stream])
+        memory = RetryEndOfHeadAfterStreamDiskReadMemory([stream, stream])
         program = [
             0x20,
             self.labels["LoadFiles"] & 0xFF,
@@ -750,7 +760,7 @@ class CpuRoutineTests(unittest.TestCase):
         self.assertEqual(mpu.y, 0x01)
         self.assertEqual(memory[0x6000], 0xA5)
 
-    def test_load_files_ignores_hidden_file_beyond_reported_count(self):
+    def test_load_files_reads_requested_hidden_file_beyond_reported_count(self):
         disk_id = [0x01, 0x54, 0x53, 0x54, 0x20, 0x00, 0x01, 0x00, 0x00, 0x00]
         signature = [0x2A, 0x4E, 0x49, 0x4E, 0x54, 0x45, 0x4E, 0x44, 0x4F, 0x2D, 0x48, 0x56, 0x43, 0x2A]
         stream = (
@@ -761,7 +771,7 @@ class CpuRoutineTests(unittest.TestCase):
             [0x03, 0x01, 0x08] + [0x00] * 8 + [0x01, 0x60, 0x06, 0x00, 0x00] + [0x91, 0x88] +
             [0x04, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x91, 0x88]
         )
-        memory = RetryDiskReadMemory([stream, stream])
+        memory = RetryEndOfHeadAfterStreamDiskReadMemory([stream, stream])
         program = [
             0x20,
             self.labels["LoadFiles"] & 0xFF,
@@ -788,9 +798,140 @@ class CpuRoutineTests(unittest.TestCase):
             setup,
             max_steps=30000,
         )
-        self.assertEqual(mpu.a, 0x40)
-        self.assertEqual(mpu.y, 0x00)
-        self.assertEqual(memory[0x6000:0x6002], [0x00, 0x00])
+        self.assertEqual(mpu.a, 0x00)
+        self.assertEqual(mpu.y, 0x01)
+        self.assertEqual(memory[0x6001:0x6007], [0x10, 0x11, 0x12, 0x13, 0x14, 0x15])
+
+    def test_load_files_low_stack_uses_only_requested_mark_slots(self):
+        disk_id = [0x01, 0x54, 0x53, 0x54, 0x20, 0x00, 0x01, 0x00, 0x00, 0x00]
+        signature = [0x2A, 0x4E, 0x49, 0x4E, 0x54, 0x45, 0x4E, 0x44, 0x4F, 0x2D, 0x48, 0x56, 0x43, 0x2A]
+        stream = (
+            [0x01] + signature + disk_id + [0x03] + [0x00] * 30 + [0x91, 0x88] +
+            [0x02, 0x01, 0x91, 0x88] +
+            [0x03, 0x00, 0x10] + [0x00] * 8 + [0x00, 0x60, 0x01, 0x00, 0x00] + [0x91, 0x88] +
+            [0x04, 0xA5, 0x91, 0x88] +
+            [0x03, 0x01, 0x20] + [0x00] * 8 + [0x01, 0x60, 0x01, 0x00, 0x00] + [0x91, 0x88] +
+            [0x04, 0xB6, 0x91, 0x88]
+        )
+        memory = RetryEndOfHeadAfterStreamDiskReadMemory([stream, stream])
+        program = [
+            0x20,
+            self.labels["LoadFiles"] & 0xFF,
+            self.labels["LoadFiles"] >> 8,
+            0x00,
+            0x04,
+            0x20,
+            0x04,
+        ]
+
+        def setup(mpu, memory):
+            mpu.sp = 0x23
+            memory[0x00FA] = 0x2E
+            memory[0x4032] = 0x00
+            memory[0x4033] = 0x80
+            memory[0x010D:0x0115] = [0xCC] * 8
+            memory[0x0400:0x040A] = disk_id
+            memory[0x0420:0x0423] = [0x10, 0x20, 0xFF]
+            memory[0x8000:0x8000 + len(program)] = program
+
+        mpu, memory = run_program_with_memory(
+            self.rom,
+            0x8000,
+            0x8007,
+            memory,
+            setup,
+            max_steps=30000,
+        )
+        self.assertEqual(mpu.a, 0x00)
+        self.assertEqual(mpu.y, 0x02)
+        self.assertEqual(memory[0x6000:0x6002], [0xA5, 0xB6])
+        self.assertNotEqual(memory[0x010D:0x0115], [0x00] * 8)
+
+    def test_load_files_duplicate_explicit_ids_continue_to_hidden_physical_file(self):
+        disk_id = [0x01, 0x54, 0x53, 0x54, 0x20, 0x00, 0x01, 0x00, 0x00, 0x00]
+        signature = [0x2A, 0x4E, 0x49, 0x4E, 0x54, 0x45, 0x4E, 0x44, 0x4F, 0x2D, 0x48, 0x56, 0x43, 0x2A]
+        file_id = 0x07
+        stream = (
+            [0x01] + signature + disk_id + [0x03] + [0x00] * 30 + [0x91, 0x88] +
+            [0x02, 0x01, 0x91, 0x88] +
+            [0x03, 0x00, file_id] + [0x00] * 8 + [0x00, 0x60, 0x01, 0x00, 0x00] + [0x91, 0x88] +
+            [0x04, 0xA5, 0x91, 0x88] +
+            [0x03, 0x01, file_id] + [0x00] * 8 + [0x01, 0x60, 0x01, 0x00, 0x00] + [0x91, 0x88] +
+            [0x04, 0xB6, 0x91, 0x88]
+        )
+        memory = RetryEndOfHeadAfterStreamDiskReadMemory([stream, stream])
+        program = [
+            0x20,
+            self.labels["LoadFiles"] & 0xFF,
+            self.labels["LoadFiles"] >> 8,
+            0x00,
+            0x04,
+            0x20,
+            0x04,
+        ]
+
+        def setup(_, memory):
+            memory[0x00FA] = 0x2E
+            memory[0x4032] = 0x00
+            memory[0x4033] = 0x80
+            memory[0x0400:0x040A] = disk_id
+            memory[0x0420:0x0423] = [file_id, file_id, 0xFF]
+            memory[0x8000:0x8000 + len(program)] = program
+
+        mpu, memory = run_program_with_memory(
+            self.rom,
+            0x8000,
+            0x8007,
+            memory,
+            setup,
+            max_steps=30000,
+        )
+        self.assertEqual(mpu.a, 0x00)
+        self.assertEqual(mpu.y, 0x02)
+        self.assertEqual(memory[0x6000:0x6002], [0xA5, 0xB6])
+
+    def test_load_files_boot_list_does_not_scan_hidden_files_beyond_reported_count(self):
+        disk_id = [0x01, 0x54, 0x53, 0x54, 0x20, 0x00, 0x01, 0x00, 0x00, 0x00]
+        signature = [0x2A, 0x4E, 0x49, 0x4E, 0x54, 0x45, 0x4E, 0x44, 0x4F, 0x2D, 0x48, 0x56, 0x43, 0x2A]
+        stream = (
+            [0x01] + signature + disk_id + [0x08] + [0x00] * 30 + [0x91, 0x88] +
+            [0x02, 0x01, 0x91, 0x88] +
+            [0x03, 0x00, 0x07] + [0x00] * 8 + [0x00, 0x60, 0x01, 0x00, 0x00] + [0x91, 0x88] +
+            [0x04, 0xA5, 0x91, 0x88] +
+            [0x03, 0x01, 0x08] + [0x00] * 8 + [0x01, 0x60, 0x06, 0x00, 0x00] + [0x91, 0x88] +
+            [0x04, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x91, 0x88]
+        )
+        memory = RetryEndOfHeadAfterStreamDiskReadMemory([stream, stream])
+        program = [
+            0x20,
+            self.labels["LoadFiles"] & 0xFF,
+            self.labels["LoadFiles"] >> 8,
+            0x00,
+            0x04,
+            0x20,
+            0x04,
+        ]
+
+        def setup(_, memory):
+            memory[0x00FA] = 0x2E
+            memory[0x4032] = 0x00
+            memory[0x4033] = 0x80
+            memory[0x0400:0x040A] = disk_id
+            memory[0x0420] = 0xFF
+            memory[0x8000:0x8000 + len(program)] = program
+
+        mpu, memory = run_program_with_memory(
+            self.rom,
+            0x8000,
+            0x8007,
+            memory,
+            setup,
+            max_steps=30000,
+        )
+        self.assertEqual(mpu.a, 0x00)
+        self.assertEqual(mpu.y, 0x01)
+        self.assertEqual(memory[0x6000], 0xA5)
+        self.assertEqual(memory[0x6001:0x6007], [0x00] * 6)
 
     def test_reset_initializes_nmi_action_before_loading_boot_files(self):
         def setup(_, memory):
@@ -829,6 +970,62 @@ class CpuRoutineTests(unittest.TestCase):
         )
         self.assertEqual(memory[0x00FF], 0x00)
         self.assertEqual(memory[0x2000], 0x00)
+
+    def test_nmi_acknowledges_without_dispatch_when_nmis_are_masked(self):
+        memory = TracingMemory([0x2002])
+
+        def setup(mpu, memory):
+            mpu.a = 0x5A
+            mpu.sp = 0xFC
+            memory[0x0100] = 0xC0
+            memory[0x00FF] = 0x00
+            memory[0x2000] = 0x00
+            memory[0x01FD] = 0x24
+            memory[0x01FE] = 0x00
+            memory[0x01FF] = 0x90
+            memory[0x2002] = 0x80
+            memory[0xDFF6] = 0x00
+            memory[0xDFF7] = 0x91
+            memory[0x9100] = 0x00
+
+        mpu, memory = run_program_with_memory(
+            self.rom,
+            self.labels["NMI"],
+            0x9000,
+            memory,
+            setup,
+            max_steps=20,
+        )
+        self.assertEqual(mpu.a, 0x5A)
+        self.assertEqual(memory[0x0100], 0xC0)
+
+    def test_nmi_acknowledges_without_dispatch_during_xfer_byte(self):
+        memory = TracingMemory([0x2002])
+        interrupted_pc = self.labels["XferByteImpl"] + 0x10
+
+        def setup(mpu, memory):
+            mpu.a = 0xA5
+            mpu.sp = 0xFC
+            memory[0x0100] = 0xC0
+            memory[0x00FF] = 0x80
+            memory[0x2000] = 0x80
+            memory[0x01FD] = 0x24
+            memory[0x01FE] = interrupted_pc & 0xFF
+            memory[0x01FF] = interrupted_pc >> 8
+            memory[0x2002] = 0x80
+            memory[0xDFFA] = 0x00
+            memory[0xDFFB] = 0x91
+            memory[0x9100] = 0x00
+
+        mpu, _ = run_program_with_memory(
+            self.rom,
+            self.labels["NMI"],
+            interrupted_pc,
+            memory,
+            setup,
+            max_steps=30,
+        )
+        self.assertEqual(mpu.a, 0xA5)
 
     def test_reset_draws_loading_screen_before_loading_boot_files(self):
         memory = PpuStatusTraceDiskReadMemory(
@@ -1445,6 +1642,7 @@ class CpuRoutineTests(unittest.TestCase):
             memory[0x0420:0x0422] = [file_id, 0xFF]
             memory[0x4032] = 0x00
             memory[0x4033] = 0x80
+            memory.writes.clear()
 
         mpu, memory = run_program_with_memory(self.rom, 0x9000, 0x9100, memory, setup, max_steps=50000)
         self.assertEqual(mpu.a, 0x00)
@@ -1482,6 +1680,7 @@ class CpuRoutineTests(unittest.TestCase):
             memory[0x0420:0x0422] = [file_id, 0xFF]
             memory[0x4032] = 0x00
             memory[0x4033] = 0x80
+            memory.writes.clear()
 
         mpu, memory = run_program_with_memory(self.rom, 0x9000, 0x9100, memory, setup, max_steps=50000)
         self.assertEqual(mpu.a, 0x00)
@@ -1500,7 +1699,7 @@ class CpuRoutineTests(unittest.TestCase):
             [0x03, 0x01, 0x02] + [0x00] * 8 + [0x01, 0x60, 0x01, 0x00, 0x00] + [0x91, 0x88] +
             [0x04, 0xB6, 0x91, 0x88]
         )
-        memory = RetryDiskReadMemory([stream, stream])
+        memory = RetryEndOfHeadAfterStreamDiskReadMemory([stream, stream])
         program = [
             0x20,
             self.labels["LoadFiles"] & 0xFF,
@@ -1534,7 +1733,7 @@ class CpuRoutineTests(unittest.TestCase):
             [0x03, 0x00, file_id] + [0x00] * 8 + [0x00, 0x60, 0x01, 0x00, 0x00] + [0x91, 0x88] +
             [0x04, 0xA5, 0x91, 0x88]
         )
-        memory = InterruptGuardDiskReadMemory(stream)
+        memory = InterruptGuardDiskReadMemory(stream, trace_addresses=[0x0100])
         program = [
             0x20,
             self.labels["LoadFiles"] & 0xFF,
@@ -1576,7 +1775,7 @@ class CpuRoutineTests(unittest.TestCase):
             [0x03, 0x00, file_id] + [0x00] * 8 + [0x00, 0x60, 0x01, 0x00, 0x00] + [0x91, 0x88] +
             [0x04, 0xA5, 0x91, 0x88]
         )
-        memory = InterruptGuardDiskReadMemory(stream)
+        memory = InterruptGuardDiskReadMemory(stream, trace_addresses=[0x0100])
         program = [
             0x20,
             self.labels["LoadFiles"] & 0xFF,
@@ -1591,17 +1790,22 @@ class CpuRoutineTests(unittest.TestCase):
         def setup(_, memory):
             memory[0x9000:0x9000 + len(program)] = program
             memory[0x00FA] = 0x2E
+            memory[0x0100] = 0xC0
             memory[0x00FF] = 0xB0
             memory[0x2000] = 0xB0
             memory[0x0400:0x040A] = disk_id
             memory[0x0420:0x0422] = [file_id, 0xFF]
             memory[0x4032] = 0x00
             memory[0x4033] = 0x80
+            memory.writes.clear()
 
         mpu, memory = run_program_with_memory(self.rom, 0x9000, 0x9100, memory, setup, max_steps=50000)
         self.assertEqual(mpu.a, 0x00)
+        self.assertEqual(memory[0x0100], 0xC0)
         self.assertEqual(memory[0x00FF], 0xB0)
         self.assertEqual(memory[0x2000], 0xB0)
+        nmi_action_writes = [value for address, value in memory.writes if address == 0x0100]
+        self.assertEqual(nmi_action_writes, [])
         self.assertTrue(memory.transfer_irq_write_nmi_flags)
         self.assertFalse(any(memory.transfer_irq_write_nmi_flags))
 
@@ -2143,9 +2347,9 @@ class CpuRoutineTests(unittest.TestCase):
         self.assertEqual(mpu.a, 0x00)
         self.assertEqual(
             write_data,
-            [0x02, 0x02, 0x00, 0x00] +
-            [0x03, 0x01] + new_header[:14] + [0x00, 0x00] +
-            [0x04, 0x5A, 0x00, 0x00],
+            [0x02, 0x02] +
+            [0x03, 0x01] + new_header[:14] +
+            [0x04, 0x5A],
         )
         self.assertEqual(memory.reads.count(0x4031), len(stream))
 
@@ -2455,7 +2659,7 @@ class CpuRoutineTests(unittest.TestCase):
         self.assertGreater(memory.drive_status_reads, 0)
         self.assertNotIn((0x4024, 0x5A), memory.writes)
 
-    def test_end_of_block_write_returns_disk_full_from_crc_write(self):
+    def test_end_of_block_write_does_not_require_transfer_flag_for_crc_output(self):
         memory = StalledDiskTransferMemory(drive_status=0x02)
 
         def setup(_, memory):
@@ -2468,9 +2672,10 @@ class CpuRoutineTests(unittest.TestCase):
             setup,
             max_steps=300,
         )
-        self.assertEqual(mpu.a, 0x30)
+        self.assertEqual(mpu.a, 0x00)
         self.assertEqual(memory.writes[-1], (0x4025, 0x00))
         self.assertNotIn((0x4024, 0x00), memory.writes)
+        self.assertEqual(memory.drive_status_reads, 0)
 
     def test_get_hardcoded_pointers_fetches_one_pointer(self):
         def setup(mpu, memory):

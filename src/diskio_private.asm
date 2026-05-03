@@ -100,12 +100,30 @@ GetHardCodedPointersImpl:
 LoadFilesImpl:
 	JSR FetchTwoDirectPointers
 	BEGIN_DISK_API
-	LDX #20
+	LDY #0
+	LDA ($02),Y
+	CMP #$FF
+	BEQ @markCountReady
+@countMarks:
+	INY
+	CPY #20
+	BEQ @markCountReady
+	LDA ($02),Y
+	CMP #$FF
+	BNE @countMarks
+@markCountReady:
+	TYA
+	TAX
 	LDA #0
+	CPX #0
+	BEQ @loadedMarksPushed
 @pushLoadedMarks:
 	PHA
 	DEX
 	BNE @pushLoadedMarks
+@loadedMarksPushed:
+	TYA
+	PHA
 	LDA #2
 	PHA
 	LDA $0A
@@ -118,27 +136,21 @@ LoadFilesImpl:
 	PHA
 @attempt:
 	TSX
+	LDY $106,X
+	BEQ @loadedMarksCleared
 	LDA #0
-	STA $106,X
-	STA $107,X
-	STA $108,X
-	STA $109,X
-	STA $10A,X
-	STA $10B,X
-	STA $10C,X
-	STA $10D,X
-	STA $10E,X
-	STA $10F,X
-	STA $110,X
-	STA $111,X
-	STA $112,X
-	STA $113,X
-	STA $114,X
-	STA $115,X
-	STA $116,X
-	STA $117,X
-	STA $118,X
-	STA $119,X
+	TXA
+	CLC
+	ADC #7
+	TAX
+	LDA #0
+@clearLoadedMarks:
+	STA $100,X
+	INX
+	DEY
+	BNE @clearLoadedMarks
+@loadedMarksCleared:
+	TSX
 	LDA $104,X
 	STA $0A
 	LDA $103,X
@@ -158,17 +170,19 @@ LoadFilesImpl:
 	JMP @attempt
 
 LoadFilesFinish:
-	STA $0C
+	STA $09
 	JSR StopMotorImpl
 	TSX
 	TXA
 	CLC
-	ADC #25
+	ADC $106,X
+	CLC
+	ADC #6
 	TAX
 	TXS
 	RESTORE_DISK_API
 	LDY $0E
-	LDA $0C
+	LDA $09
 	RTS
 
 LoadFilesAttempt:
@@ -202,6 +216,36 @@ LoadFilesAttempt:
 	BNE @loop
 @verify:
 	JSR VerifyAllRequestedFilesLoaded
+	BEQ @error
+	LDY #0
+	LDA ($02),Y
+	CMP #$FF
+	BEQ @missing
+@hiddenLoop:
+; Public disk-format notes document valid block-3/block-4 pairs beyond
+; block-2's reported file count. Preserve normal LoadFiles semantics for boot
+; lists, but allow explicit file lists to satisfy still-missing IDs from those
+; hidden pairs.
+	LDA #3
+	JSR CheckBlockTypeImpl
+	BEQ @hiddenHeader
+	CMP #DISK_NOT_SET
+	BEQ @error
+	JMP @missing
+@hiddenHeader:
+	JSR ReadFileHeaderImpl
+	BNE @error
+	JSR FileMatchLoadImpl
+	LDA #4
+	JSR CheckBlockTypeImpl
+	BNE @error
+	JSR LoadDataForLoadFilesImpl
+	BNE @error
+	JSR VerifyAllRequestedFilesLoaded
+	BEQ @error
+	JMP @hiddenLoop
+@missing:
+	LDA #FILE_NOT_FOUND
 @error:
 	RTS
 
@@ -550,8 +594,11 @@ FileMatchLoadImpl:
 	CLC
 	ADC $0F
 	TAX
+	LDA $10B,X
+	BNE @nextMark
 	LDA #1
-	STA $10A,X
+	STA $10B,X
+	RTS
 @nextMark:
 	INY
 	CPY #20
@@ -575,7 +622,7 @@ VerifyAllRequestedFilesLoaded:
 	CLC
 	ADC $0F
 	TAX
-	LDA $10A,X
+	LDA $10B,X
 	BEQ @missing
 	INY
 	CPY #20
@@ -699,11 +746,11 @@ ReadDataToVram:
 ; while Mesen2 and puNES advance disk position from their CPU-cycle hooks.
 ;
 ; Consequence: a one-frame VBlank wait after a VRAM disk load can let the drive
-; pass hundreds of disk-byte times. The publicly documented Doki Doki Panic
-; side-B custom loader expects to resume immediately at the next block-3/block-4
-; pair, including the hidden DUMMY-DT file beyond block-2's file count. If we
-; wait for VBlank here, the next CheckBlockType/FileMatchTest probe can see the
-; wrong byte or end-of-head and report ERR 28.
+; pass hundreds of disk-byte times. Public Doki Doki Panic hidden-file reports
+; describe a custom loader that resumes immediately at the next block-3/block-4
+; pair beyond block-2's file count. If we wait for VBlank here, the next
+; CheckBlockType/FileMatchTest probe can see the wrong byte or end-of-head and
+; report ERR 28.
 ;
 ; Keep CPU IRQs masked until after EndOfBlockReadCore and the PPU register
 ; restore. A disk IRQ/NMI observing half-restored PPUCTRL/PPUMASK/scroll state
@@ -955,28 +1002,16 @@ EndOfBlkWriteImpl:
 	ORA #%00010000
 	STA ZP_FDSCTRL
 	STA FDSCTRL
-	LDA #0
-	JSR XferByteImpl
-; BIOS error $30 is documented for premature end during CRC writes.
-	BNE @done
-	LDA #0
-	JSR XferByteImpl
-	BNE @done
+; While CRC transfer control is set, the adapter emits the CRC bytes itself.
+; Some emulators do not expose CPU byte-transfer status during this phase.
+	JSR Delay131
+	JSR Delay131
 	LDA ZP_FDSCTRL
 	AND #%11101111
 	STA ZP_FDSCTRL
 	STA FDSCTRL
 	JSR XferDoneImpl
 	JMP RestoreXferStatus
-@done:
-	PHA
-	LDA ZP_FDSCTRL
-	AND #%11101111
-	STA ZP_FDSCTRL
-	STA FDSCTRL
-	PLA
-	JSR RestoreXferStatus
-	RTS
 
 RestoreXferStatus:
 	TAX
@@ -1605,3 +1640,87 @@ IncPtr0A:
 	INC $0B
 @done:
 	RTS
+
+NMIImpl:
+	BIT NMI_ACTION
+	BPL @notVecs2and3
+	BIT ZP_PPUCTRL
+	BPL @diskApiGuard
+	PHA
+	TXA
+	PHA
+	TSX
+	LDA $105,X
+	CMP #>XferByteImpl
+	BEQ @checkStart23
+	CMP #>ReadKeyboardImpl
+	BEQ @checkEnd23
+@dispatch23Saved:
+	PLA
+	TAX
+	PLA
+	BIT NMI_ACTION
+	BVS @vec3
+	JMP (NMI_VEC2)
+@checkStart23:
+	LDA $104,X
+	CMP #<XferByteImpl
+	BCS @guardSaved
+	BCC @dispatch23Saved
+@checkEnd23:
+	LDA $104,X
+	CMP #<ReadKeyboardImpl
+	BCC @guardSaved
+	BCS @dispatch23Saved
+@notVecs2and3:
+	BVS @vec1
+	LDA PPUSTATUS
+	LDA ZP_PPUCTRL
+	AND #%01111111
+	STA PPUCTRL
+	STA ZP_PPUCTRL
+	PLA
+	PLA
+	PLA
+	PLA
+	STA NMI_ACTION
+	PLA
+	RTS
+@vec1:
+	BIT ZP_PPUCTRL
+	BPL @diskApiGuard
+	PHA
+	TXA
+	PHA
+	TSX
+	LDA $105,X
+	CMP #>XferByteImpl
+	BEQ @checkStart1
+	CMP #>ReadKeyboardImpl
+	BEQ @checkEnd1
+@dispatch1Saved:
+	PLA
+	TAX
+	PLA
+	JMP (NMI_VEC1)
+@checkStart1:
+	LDA $104,X
+	CMP #<XferByteImpl
+	BCS @guardSaved
+	BCC @dispatch1Saved
+@checkEnd1:
+	LDA $104,X
+	CMP #<ReadKeyboardImpl
+	BCC @guardSaved
+	BCS @dispatch1Saved
+@vec3:
+	JMP (NMI_VEC3)
+@guardSaved:
+	PLA
+	TAX
+	PLA
+@diskApiGuard:
+	PHA
+	LDA PPUSTATUS
+	PLA
+	RTI

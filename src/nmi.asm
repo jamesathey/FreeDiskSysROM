@@ -15,7 +15,9 @@
 
 ; Bits 6 and 7 of NMI_ACTION choose which of the disk's 3 NMI vectors to use,
 ; or '0' to indicate the use of VINTWait. The three vectors are stored in
-; order starting at $DFF6. Set to $C0 on reset, aka NMI vector 3.
+; order starting at $DFF6. When disk APIs have cleared the PPUCTRL NMI-enable
+; shadow, pending NMIs are acknowledged without dispatching to game code. Set
+; to $C0 on reset, aka NMI vector 3.
 NMI_ACTION	EQU $0100
 NMI_VEC1    EQU $DFF6
 NMI_VEC2    EQU $DFF8
@@ -34,31 +36,7 @@ NMI_VEC3    EQU $DFFA
 ; Affects: A
 API_ENTRYPOINT $e18b
 NMI:
-    BIT NMI_ACTION
-    BMI @vecs2and3
-    BVS @vec1
-
-    ; value was 0, assuming VINTWait was used
-    LDA PPUSTATUS  ; clear the VBlank flag
-    LDA ZP_PPUCTRL
-    AND #%01111111 ; clear NMI enable flag
-    STA PPUCTRL
-    STA ZP_PPUCTRL    
-    PLA            ; discard the saved processor flags
-    PLA            ; discard the return address pushed onto the stack by the interrupt
-    PLA            ; (presumably it pointed to the infinite loop in VINTWait)
-    PLA            ; restore NMI_ACTION
-    STA NMI_ACTION
-    PLA            ; restore VINTWait's caller's accumulator
-    RTS            ; return to VINTWait's caller
-
-@vec1:
-    JMP (NMI_VEC1)
-@vecs2and3:
-    BVS @vec3
-    JMP (NMI_VEC2)
-@vec3:
-    JMP (NMI_VEC3)
+    JMP NMIImpl
     
 ; Spin until next VBlank NMI fires, for programs that do it the "everything in
 ; main" way. The accumulator and the NMI vector selection at $100 are saved to

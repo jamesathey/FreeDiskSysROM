@@ -66,11 +66,11 @@ Acceptance criteria:
 - The implementation no longer needs to choose between `$4030.7` and `$4030.1`
   during ordinary byte transfers.
 
-## TODO: Handle Write CRC Without Requiring Transfer-Complete Status
+## Implemented: Handle Write CRC Without Requiring Transfer-Complete Status
 
 Zelda save failures in Mesen2 point at write-block finalization. In
-`EndOfBlkWriteImpl`, the BIOS currently sets `$4025.4` for CRC output and then
-calls `XferByteImpl` twice for the two CRC bytes. Nestopia exposes transfer
+`EndOfBlkWriteImpl`, the BIOS previously set `$4025.4` for CRC output and then
+called `XferByteImpl` twice for the two CRC bytes. Nestopia exposes transfer
 completion for that phase; Mesen2 writes CRC data internally but does not expose
 a CPU-visible transfer-complete signal while CRC control is set.
 
@@ -92,13 +92,13 @@ nesdev findings:
   each block but omitted from common `.FDS` images, and that the RAM adapter,
   not 6502 software, calculates/verifies CRC.
 
-Planned direction:
+Implemented direction:
 
-1. Add focused tests for `EndOfBlkWriteImpl` that distinguish normal data-byte
-   writes from CRC-output finalization.
-2. Investigate a two-byte-period wait after setting `$4025.4`, followed by
-   clearing `$4025.4` and checking `XferDoneImpl`, without requiring
-   `$4030` transfer-complete status for those two CRC bytes.
+1. Focused tests for `EndOfBlkWriteImpl` distinguish normal data-byte writes
+   from CRC-output finalization.
+2. Write finalization waits two byte periods after setting `$4025.4`, then
+   clears `$4025.4` and checks `XferDoneImpl`, without requiring `$4030`
+   transfer-complete status for those two CRC bytes.
 3. Keep behavior documented as an emulator compatibility workaround unless
    independent hardware notes confirm the exact CPU-visible CRC timing.
 
@@ -138,10 +138,10 @@ facts:
   Doki Doki Panic` as a hidden-file user and says proper disk parsing should
   check for valid block-3/block-4 pairs beyond the block-2 count.
 - A public nesdev discussion of Yume Kojo Doki Doki Panic compatibility
-  identifies the side-B hidden file as `DUMMY-DT`, describes the side-B file
-  count as short by one file, and says the earlier loader supplies the larger
-  count explicitly. Its load lists include the hidden file and treat loading
-  one fewer file as the copy-protection failure path.
+  describes the side-B file count as short by one file and says the earlier
+  loader supplies the larger count explicitly. Its load lists include the
+  hidden file and treat loading one fewer file as the copy-protection failure
+  path.
 
 Compatibility implication:
 
@@ -149,9 +149,22 @@ Compatibility implication:
   acknowledge behavior must remain usable as low-level building blocks outside
   the high-level `LoadFiles` wrapper. Games can and do bypass block-2 file
   count semantics.
-- High-level `LoadFiles` should continue to ignore files beyond block-2 count;
-  Doki compatibility comes from preserving the low-level building blocks that a
-  custom loader can combine with an explicit count including hidden files.
+- High-level `LoadFiles` preserves block-2 count semantics for boot lists, but
+  explicit file-ID lists may continue scanning valid block-3/block-4 pairs past
+  the reported count until all requested IDs are found or the physical stream
+  ends. This is an implementation compatibility assumption derived from public
+  hidden-file reports rather than direct BIOS evidence.
+- Explicit file-ID tracking treats list entries as individually satisfiable
+  requests. A matching physical file marks one still-unloaded matching list
+  entry, so duplicate requested IDs do not make hidden-file scanning terminate
+  early. Matching physical files still load whenever their ID appears in the
+  request list. The mark array is sized to the explicit request list rather
+  than a fixed 20 bytes. Public API docs allow shorter `$FF`-terminated lists,
+  and the stack-page vector controls make unnecessary stack writes
+  compatibility-sensitive.
+- Doki compatibility still primarily comes from preserving the low-level
+  building blocks that a custom loader can combine with an explicit count
+  including hidden files.
 - A custom loader may call `XferDone` after consuming its explicit file count.
   If the head has naturally reached end-of-side by then, `$4030.6` must not be
   turned into `ERR 28`; premature EOF is handled while bytes are still being
@@ -231,10 +244,10 @@ Compatibility implication:
   disk transfer, but that restoration must be a direct register restore rather
   than a `VINTWait`-style delay. This is an interpretation from public hardware
   notes plus emulator source, and should remain documented as such.
-- This matches the observed Doki side-B behavior: the custom loader expects to
-  continue across consecutive block-3/block-4 pairs, including the hidden
-  `DUMMY-DT` pair. Losing stream alignment after a VRAM file turns the next
-  block probe into a premature end/misalignment error (`ERR 28`).
+- The public Doki side-B reports describe a custom loader continuing across
+  consecutive block-3/block-4 pairs, including a hidden file. Losing stream
+  alignment after a VRAM file turns the next block probe into a premature
+  end/misalignment error (`ERR 28`).
 
 ## Research Note: Other Reported Title-Specific Disk Behaviors
 
@@ -255,7 +268,10 @@ Documented hidden-file users:
   not ordinary licensed game loads, but they exercise the same parser rule.
 - `Bubble Bobble` and `Patlabor` are weaker candidates. A public nesdev reply
   recalls Side-B failures after CHR edits and suggests a similar file-count
-  protection, but the exact disk layout was not confirmed in that thread.
+  protection, but the exact disk layouts were not confirmed in that thread.
+  FreeDiskSysROM now handles this class generically by letting explicit
+  `LoadFiles` requests keep scanning valid hidden file pairs beyond the
+  reported count; this remains documented as a compatibility assumption.
 
 Oversized files:
 
@@ -311,8 +327,9 @@ Non-BIOS environment requirements:
 Compatibility implication:
 
 - The Doki fix generalizes to the confirmed hidden-file class: preserve the
-  distinction between high-level `LoadFiles` count semantics and low-level
-  stream primitives that custom loaders can combine with explicit counts.
+  distinction between boot-list `LoadFiles` count semantics, explicit-list
+  hidden-file scanning, and low-level stream primitives that custom loaders can
+  combine with explicit counts.
 - The next likely FreeDiskSysROM-specific risk is the documented BIOS IRQ
   handler behavior. `Kosodate Gokko` is the clearest public title/tool report
   that exercises disk data through IRQ handling rather than the polling path.
